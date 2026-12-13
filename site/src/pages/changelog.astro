@@ -10,7 +10,18 @@ const CHECK = '<path d="M20 6 9 17l-5-5"/>';
 const SPARK = '<path d="M12 3v18M3 12h18"/>';
 const RELEASES = [
   {
-    id: 'v0-1-20', version: '0.1.20', status: 'Latest beta', date: '2026-12-10',
+    id: 'v0-1-21', version: '0.1.21', status: 'Latest beta', date: '2026-12-13',
+    title: 'Canvas and Code Mode checks',
+    summary: 'Quick check renders the default state. Final check replays every declared state at each configured size.',
+    items: [
+      'The inspector stops an edit if the source has changed since you selected the element.',
+      'Canvas handoffs and Code Mode use the same measured size. Marking a port complete keeps its Canvas comparison.',
+      'Linked projects show which file defines each theme token. Duplicating a component keeps its theme. Canvas checks flag clipped text and missing media.',
+      'Agents get the latest design brief, can page through long results and can search icons offline.',
+    ],
+  },
+  {
+    id: 'v0-1-20', version: '0.1.20', status: 'Beta', date: '2026-12-10',
     title: 'Code Mode verification and reliability',
     summary: 'This release improves linked-repo Code Mode onboarding and verification, adds agent inbox and screenshot tooling, speeds up canvas and worker checks, and fixes reliability, security, and editor issues.',
     items: [
@@ -143,7 +154,7 @@ const jsonld = {
       headline: 'chort changelog: macOS beta release notes',
       description,
       datePublished: '2026-11-20',
-      dateModified: '2026-12-09',
+      dateModified: RELEASES[0].date,
       mainEntityOfPage: 'https://chort.design/changelog',
       inLanguage: 'en',
       author: { '@type': 'Person', '@id': 'https://www.wikidata.org/entity/Q138828544', name: 'Dmitry (Dee) Kargaev', url: 'https://www.deeflect.com' },
@@ -159,7 +170,7 @@ const jsonld = {
   ],
 };
 ---
-<Doc path="/changelog" title="Changelog · chort" description={description} ogImage="/og/changelog.png" imageAlt="chort 0.1.20 Changelog" jsonld={jsonld}>
+<Doc path="/changelog" title="Changelog · chort" description={description} ogImage="/og/changelog.png" imageAlt={`chort ${RELEASES[0].version} Changelog`} jsonld={jsonld}>
   <header class="head changelog-head">
     <Crumbs href="/" label="chort" current="Changelog" />
     <div class="head-row"><h1>Changelog</h1></div>

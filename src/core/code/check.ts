@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process';
 import { readFile, stat } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { localFile, type Manifest, type SystemUsage } from './manifest.ts';
-import { sourceFiles } from './source.ts';
+import { sourceFiles, tokenSources } from './source.ts';
 import { readTsconfig, tsconfigRef } from './graph.ts';
 
 const require = createRequire(import.meta.url);
@@ -58,10 +58,10 @@ const HEX = /(?<![\w&])#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{3,4})\b/gi;
 // Digits-only hex (#1042) is copy unless it sits in an arbitrary value or after a color-ish property.
 const COLOR_CONTEXT = /(?:-\[[^\]\s]*|\b(?:color|fill|stroke|background|bg|shadow|outline|ring|border|gradient)[\w-]*['"]?\s*[:=][^;,}]*)$/i;
 
-export function lintSource(file: string, source: string, tokensCss = '') {
+export function lintSource(file: string, source: string, tokensCss = '', isTokenFile = false) {
   const issues: Issue[] = [];
   const lines = source.split(/\r?\n/);
-  const ui = /(?:^|\/)ui\//.test(file), css = file.endsWith('.css'), tokens = /(?:^|\/)tokens\.css$/.test(file);
+  const ui = /(?:^|\/)ui\//.test(file), css = file.endsWith('.css'), tokens = isTokenFile || /(?:^|\/)tokens\.css$/.test(file);
   const cap = ui ? 180 : 400;
   if (!/(?:^|\/)fixtures\.ts$/.test(file) && !tokens && lines.filter((_,i) => i < lines.length-1 || lines[i]).length > cap) issues.push(issue(file, cap+1, 'file-length'));
   for (const [i,line] of lines.entries()) {
@@ -271,10 +271,11 @@ export function projectChecks() {
     for (const name of await sourceFiles(root)) if (/\.(?:[jt]sx?|css)$/.test(name)) {
       sources.set(name, await readFile(await localFile(root, name), 'utf8'));
     }
-    const tokensCss = sources.get('tokens.css') ?? '';
+    const sheet = tokenSources.find(name => sources.has(name));
+    const tokensCss = sheet ? sources.get(sheet)! : '';
     const lint = [];
     for (const [name, content] of sources) {
-      lint.push(...lintSource(name, content, tokensCss));
+      lint.push(...lintSource(name, content, tokensCss, name === sheet));
     }
     return { diagnostics, lint, sources };
   }

@@ -7,6 +7,9 @@ import { createApplication } from '../src/core/main.ts';
 import { diffBoardPng } from '../src/core/code/drift.ts';
 import { stitchMatrix } from '../src/core/worker/code-board.ts';
 import { createServer, type AddressInfo } from 'node:net';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+const runCli = promisify(execFile);
 
 // Solid white PNG with an optional black rectangle.
 function png(width: number, height: number, box?: { x: number; y: number; width: number; height: number }) {
@@ -85,7 +88,7 @@ it('check gates seeded boards on port drift and capture matrix stitches states x
   try {
     const report = await service.call('check', { file }) as { ok: boolean; boards: { findings: { rule: string; detail: string; heuristic?: boolean }[]; portDrift?: unknown }[] };
     expect(report.ok).toBe(false);
-    expect(report.boards[0].portDrift).toEqual({ diffPct: 25, worstRegion: { x: 0, y: 0, width: 480, height: 320 } });
+    expect(report.boards[0].portDrift).toMatchObject({ diffPct: 25, worstRegion: { x: 0, y: 0, width: 480, height: 320 } });
     expect(report.boards[0].findings).toContainEqual({ rule: 'port-drift', detail: '25% pixels differ from Canvas reference (region 0,0 480x320)', heuristic: false });
     // Only the primary viewport pays for a screenshot, and it still runs the render audit.
     expect(reviewed.map(r => [r.width, r.format, r.audit])).toEqual([[960, 'png', true], [390, undefined, undefined]]);
@@ -108,5 +111,74 @@ it('check gates seeded boards on port drift and capture matrix stitches states x
     expect(selections).toMatchObject([{ file, boardId: 'welcome', source: 'boards/welcome.board.tsx:1:1', rect: { x: 1, y: 2, width: 3, height: 4 }, fileHash: expect.stringMatching(/^[\da-f]{64}$/) }]);
     await service.call('comment', { file, boardId: 'welcome', source: 'boards/welcome.board.tsx:1:1', text: 'Tighten' });
     expect(comments).toMatchObject([{ kind: 'comment', source: 'boards/welcome.board.tsx:1:1', fileHash: expect.stringMatching(/^[\da-f]{64}$/) }]);
+  } finally { await service.close(); }
+}, 60000);
+
+it('retains port evidence after completion, scopes acceptance to both images, and replays declared states in a final check', async () => {
+  const { file } = (await app.api('code/create', { name: 'Finish' })).body as { file: string };
+  const dir = join(root, file), packet = join(dir, '.chort-port/port');
+  const manifest = JSON.parse(await readFile(join(dir, 'chort.json'), 'utf8'));
+  manifest.boards[0].origin = { file: 'Source.chort', nodeId: 'n1', rev: 1, portId: 'port', seeded: true };
+  await writeFile(join(dir, 'chort.json'), JSON.stringify(manifest));
+  await mkdir(packet, { recursive: true });
+  await writeFile(join(dir, 'tsconfig.json'), JSON.stringify({ files: ['motion.ts'], compilerOptions: { skipLibCheck: true } }));
+  let changeDuringRender = false;
+  let fillWidth = 960;
+  const ref = join(packet, 'screenshot.png');
+  await writeFile(ref, png(960, 640));
+  await app.api('code/trust', { file });
+  const { createCode } = await import('../src/core/code/service.ts');
+  const service = createCode({
+    files: app.files, state: app.state, open: () => app.open, assets: app.assets, template: join(process.cwd(), 'templates/code'), parents: [],
+    runtime: { start: async () => ({ origin: 'http://127.0.0.1:49999', bundle: 'b' }), status: () => ({ running: true }), close: async () => {} } as never,
+    reviewBoard: async (url, view, steps, format) => {
+      if (changeDuringRender) {
+        changeDuringRender = false;
+        await writeFile(join(dir, 'motion.ts'), 'export const changed = true;');
+      }
+      if (url.pathname === '/__element/cta' && format) {
+        expect(url.searchParams.get('reference')).toBe('1');
+        expect(view).toEqual({ width: 140, height: 44 });
+      }
+      return {
+        errors: steps.length ? ['broken hover'] : [], findings: [], thumbnail: undefined, boardThumbnail: undefined,
+        bytes: format ? png(view.width, view.height, { x: 0, y: 0, width: fillWidth, height: 640 }) : undefined,
+      };
+    },
+  });
+  try {
+    await expect(runCli(process.execPath, [join(process.cwd(), 'bin/chort.mjs'), 'code', 'origin', 'welcome', '--accept-drift', '', '--note', 'empty', '--file', file], { env: { ...process.env, CHORT_PORT: String(app.port) } })).rejects.toThrow();
+    expect(JSON.parse(await readFile(join(dir, 'chort.json'), 'utf8')).boards[0].origin.seeded).toBe(true);
+    await service.call('origin', { file, id: 'welcome', action: 'clear-seeded' });
+    const check = async (args = {}) => service.call('check', { file, ...args }) as Promise<import('../src/shared/code.ts').CodeMethods['code/check']['result']>;
+    const initial = await check();
+    expect(initial).toMatchObject({ ok: false, scope: 'quick', boards: [{ portDrift: { diffPct: 100 } }] });
+    const accept = { fingerprint: initial.boards[0].portDrift!.fingerprint, reason: 'Approved new surface' };
+    await service.call('origin', { file, id: 'welcome', action: 'accept-drift', accept });
+    expect(await check()).toMatchObject({ ok: true, boards: [{ portDrift: { accepted: accept.reason } }] });
+    fillWidth = 900;
+    expect((await check()).ok).toBe(false);
+    fillWidth = 960;
+    const full = await check({ final: true });
+    expect(full.ok).toBe(false);
+    expect(full.boards[0].errors).toEqual(['[hover 960x640] broken hover', '[hover 390x640] broken hover']);
+    await expect(check({ final: true, width: 320 })).rejects.toThrow(/final/i);
+    await writeFile(ref, png(960, 640, { x: 0, y: 0, width: 80, height: 80 }));
+    expect((await check()).ok).toBe(false);
+    await writeFile(ref, 'no image');
+    expect((await check()).boards[0].errors.join()).toMatch(/reference/i);
+    await rm(ref);
+    expect((await check()).ok).toBe(false);
+    const item = { name: 'CTA', export: 'Cta', module: 'ui/cta.tsx', origin: { ...manifest.boards[0].origin, seeded: false }, states: { hover: [{ hover: 'button' }] } };
+    manifest.boards = [];
+    manifest.system = { elements: [{ ...item, id: 'cta' }], components: [{ ...item, id: 'bar', widths: [640, 390] }] };
+    await writeFile(join(dir, 'chort.json'), JSON.stringify(manifest));
+    await writeFile(ref, png(140, 44));
+    expect(await check({ final: true })).toMatchObject({
+      elements: [{ elementId: 'cta', errors: ['[hover 960x320] broken hover'], portDrift: { diffPct: 100 } }],
+      components: [{ componentId: 'bar', errors: ['[hover 640x320] broken hover', '[hover 390x320] broken hover'], portDrift: { diffPct: 100 } }],
+    });
+    changeDuringRender = true;
+    await expect(check()).rejects.toThrow('Project changed');
   } finally { await service.close(); }
 }, 60000);

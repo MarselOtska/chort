@@ -1,6 +1,6 @@
 // Local components. A main is a frame with `component`; every node of an instance has `source`: the main node it mirrors.
 // A link is valid when the source exists and either has `component` (an instance root) or is the child of the parent's source.
-// `over` lists keys changed on an instance node: a style property, or @text @svg @src @video @shader @tag @off @name @state.
+// `over` lists keys changed on an instance node: a style property, or @text @svg @src @video @shader @tag @off @name @state @theme.
 // `states` always mirrors and is never an override key. `state` (a pick) stays local on the instance root; on a copy of a nested instance root it mirrors, overridable as @state.
 // `states` and `state` follow `source`: removing a link (detach, a deleted main) bakes the shown state into `styles` and drops both (unlink).
 // Never synced: locked, note, exports, the instance root's name, parent, order and ROOT_LOCAL styles (the instance owns them).
@@ -14,7 +14,7 @@ import { mainOf, shownState, stateStyles } from '../../shared/states.ts';
 import { childrenIndex } from './order.ts';
 
 export const ROOT_LOCAL = new Set(['position', 'left', 'top', 'right', 'bottom', 'width', 'height', 'min-width', 'max-width', 'min-height', 'max-height', 'flex', 'flex-grow', 'flex-shrink', 'flex-basis', 'align-self', 'justify-self', 'grid-column', 'grid-row', 'grid-area', 'margin', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left', 'z-index', 'rotate', 'translate']);
-const FIELDS = ['tag', 'text', 'svg', 'src', 'alt', 'inputType', 'placeholder', 'video', 'shader', 'off'] as const;
+const FIELDS = ['tag', 'text', 'svg', 'src', 'alt', 'inputType', 'placeholder', 'video', 'shader', 'off', 'theme'] as const;
 const MAX_ROUNDS = 64;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const field = (value: unknown) => Array.isArray(value) && !value.length ? undefined : value; // an empty off list is no off list
@@ -51,7 +51,7 @@ export function cloneTree(doc: Doc, id: NodeId, meta = false, ofMain = false, in
   const node = doc.nodes[id];
   const main = ofMain || node.component === true;
   return { type: node.type, name: node.name, styles: node.styles.map(pair => [...pair] as Style), off: node.off?.map(pair => [...pair] as DisabledStyle), tag: node.tag, text: node.text, svg: node.svg, src: node.src, alt: node.alt, inputType: node.inputType, placeholder: node.placeholder, ...(node.video ? { video: { ...node.video } } : {}), ...(node.shader ? { shader: { ...node.shader, colors: [...node.shader.colors] } } : {}), exports: node.exports,
-    ...(node.states ? { states: plain(node.states) } : {}), ...(node.state ? { state: node.state } : {}),
+    ...(node.states ? { states: plain(node.states) } : {}), ...(node.state ? { state: node.state } : {}), ...(node.theme ? { theme: node.theme } : {}),
     ...(meta && node.locked ? { locked: true } : {}), ...(meta && node.note ? { note: node.note } : {}), ...(meta && node.guides ? { guides: plain(node.guides) } : {}), ...(meta && node.grids ? { grids: plain(node.grids) } : {}),
     ...(main ? { source: id } : node.source ? { source: node.source, ...(node.over ? { over: [...node.over] } : {}) } : {}),
     children: [...(index.get(id) ?? [])].sort(byOrder).map(child => cloneTree(doc, child.id, meta, main, index, sources)) };

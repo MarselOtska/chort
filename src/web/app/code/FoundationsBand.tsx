@@ -54,11 +54,11 @@ export function FoundationsBand({
   reducedMotion: boolean;
 }) {
   const [hoveredSwatch, setHoveredSwatch] = useState<CodeToken | null>(null);
-  const [picker, setPicker] = useState<{ token: CodeToken; anchor: DOMRect } | null>(null);
+  const [picker, setPicker] = useState<{ token: CodeToken; anchor: DOMRect; hash: string } | null>(null);
   const [motionT, setMotionT] = useState(1);
   const animRef = useRef(0);
 
-  const tokens = state.theme.tokens;
+  const tokens = useMemo(() => state.theme.tokens.filter(t => !t.theme), [state.theme.tokens]);
   const palette = useMemo(() => pickPalette(tokens), [tokens]);
   const fontDisplay = tokens.find((t) => t.name === '--font-display')?.value;
   const fontSans = tokens.find((t) => t.name === '--font-sans')?.value;
@@ -72,7 +72,7 @@ export function FoundationsBand({
   const spacingBase = useMemo(() => {
     const sp = tokens.find((t) => t.group === 'Spacing');
     const n = sp ? toPx(sp.value) : NaN;
-    return Number.isFinite(n) && n > 0 ? Math.round(n) : 4;
+    return Number.isFinite(n) && n > 0 ? n : undefined;
   }, [tokens]);
   const typeSteps = useMemo(() => {
     const sizes = tokens
@@ -81,10 +81,12 @@ export function FoundationsBand({
       .filter((n) => Number.isFinite(n) && n > 0)
       .sort((a, b) => b - a)
       .slice(0, 4);
-    return sizes.length >= 2 ? sizes : [48, 24, 15, 12];
+    return sizes;
   }, [tokens]);
   const easeToken = tokens.find((t) => t.name.includes('ease-out') || t.name.startsWith('--ease-'));
-  const durToken = tokens.find((t) => t.name.includes('dur') || t.name.includes('duration'));
+  const durToken = tokens.find(t => t.group === 'Motion' && /^--dur/.test(t.name) && /^(?:\d*\.)?\d+m?s$/.test(t.value));
+  const duration = durToken?.value ?? '150ms';
+  const hasCurve = easeToken?.value.includes('cubic-bezier(');
   const bezier = useMemo(() => parseBezier(easeToken?.value), [easeToken?.value]);
   const dotPos = sampleBezier(bezier, motionT);
 
@@ -96,8 +98,7 @@ export function FoundationsBand({
       setMotionT(1);
       return;
     }
-    const rawMs = parseFloat(durToken?.value ?? '280') || 280;
-    const ms = Math.max(120, (rawMs < 10 ? rawMs * 1000 : rawMs) / speed);
+    const ms = Math.max(1, parseFloat(duration) * (duration.endsWith('ms') ? 1 : 1000) / speed);
     const start = performance.now();
     const step = (now: number) => {
       const t = Math.min(1, (now - start) / ms);
@@ -118,6 +119,13 @@ export function FoundationsBand({
       checked: picker?.token.name === t.name,
     }));
 
+  function saveColour(value: string) {
+    if (!picker) return;
+    void state.token(picker.token, value, picker.hash).then((hash) => {
+      if (hash) setPicker((p) => p === picker ? { ...p, hash, token: { ...p.token, value } } : p);
+    });
+  }
+  const shownSteps = typeSteps.length ? typeSteps : [48, 24, 15, 12];
   const radiusList = radii.length
     ? radii
     : ([
@@ -131,13 +139,14 @@ export function FoundationsBand({
       <PlainButton className="code-sys-heading interactive" aria-expanded={open} onClick={onToggle}>
         {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
         <span>Foundations</span>
-        <small className="mono">4</small>
+        {tokens.length > 0 && <small className="mono">{state.theme.source ?? 'tokens.css'}</small>}
       </PlainButton>
       {open && (
         <div className="code-foundations">
           <article id="sys-palette" className="code-foundation-tile">
             <div className="code-tile-head">
               <span>Palette</span>
+              {!palette.length && <small>No colors</small>}
               {hoveredSwatch && (
                 <span className="code-palette-tip mono">
                   {shortTokenName(hoveredSwatch.name)} {hoveredSwatch.value}
@@ -154,7 +163,7 @@ export function FoundationsBand({
                   title={`${shortTokenName(t.name)} · ${t.value}`}
                   onMouseEnter={() => setHoveredSwatch(t)}
                   onFocus={() => setHoveredSwatch(t)}
-                  onClick={(e) => setPicker({ token: t, anchor: e.currentTarget.getBoundingClientRect() })}
+                  onClick={(e) => setPicker({ token: t, hash: state.theme.hash, anchor: e.currentTarget.getBoundingClientRect() })}
                 />
               ))}
             </div>
@@ -163,6 +172,7 @@ export function FoundationsBand({
           <article id="sys-typography" className="code-foundation-tile">
             <div className="code-tile-head">
               <span>Typography</span>
+              {(!fontDisplay || !fontSans || !typeSteps.length) && <small>Sample type</small>}
             </div>
             <div className="code-type-specimen">
               <span className="code-type-display" style={fontDisplay ? { fontFamily: fontDisplay } : undefined} title={fontDisplay ?? 'Display'}>
@@ -173,12 +183,12 @@ export function FoundationsBand({
               </span>
             </div>
             <div className="code-type-bars" aria-hidden>
-              {typeSteps.map((step, i) => (
+              {shownSteps.map((step, i) => (
                 <div key={step + '-' + i} className="code-type-scale-row">
                   <span className="mono">{step}</span>
                   <span
                     className={`code-type-bar${i === 0 ? ' is-lg' : i === 1 ? ' is-md' : ' is-sm'}`}
-                    style={{ width: `${Math.max(18, Math.round((step / typeSteps[0]) * 100))}%` }}
+                    style={{ width: `${Math.max(18, Math.round((step / shownSteps[0]) * 100))}%` }}
                   />
                 </div>
               ))}
@@ -188,6 +198,7 @@ export function FoundationsBand({
           <article id="sys-radius" className="code-foundation-tile">
             <div className="code-tile-head">
               <span>Spacing &amp; Radius</span>
+              {(!spacingBase || !radii.length) && <small>Sample {!spacingBase && !radii.length ? 'values' : spacingBase ? 'radii' : 'spacing'}</small>}
             </div>
             <div className="code-radius-grid">
               {radiusList.map((r) => (
@@ -203,13 +214,14 @@ export function FoundationsBand({
                   <span key={i} className={`code-spacing-tick${i % 4 === 0 ? ' is-major' : ''}`} />
                 ))}
               </div>
-              <span className="mono">{spacingBase}</span>
+              <span className="mono">{spacingBase ?? 4}</span>
             </div>
           </article>
 
           <article id="sys-motion" className="code-foundation-tile">
             <div className="code-tile-head">
               <span>Motion</span>
+              {(!hasCurve || !durToken) && <small>Sample {!hasCurve && !durToken ? 'motion' : hasCurve ? 'duration' : 'curve'}</small>}
               <Tooltip label="Preview easing curve">
                 <IconButton icon={Play} size={11} label="Preview motion curve" className="code-motion-play" onClick={playCurve} />
               </Tooltip>
@@ -225,8 +237,8 @@ export function FoundationsBand({
               <circle cx={dotPos.x} cy={dotPos.y} r="3" className="code-curve-dot" />
             </svg>
             <div className="code-motion-meta mono">
-              <span>{easeToken ? shortTokenName(easeToken.name) : 'ease-out'}</span>
-              <span>{durToken?.value ?? '150ms'}</span>
+              <span>{hasCurve && easeToken ? shortTokenName(easeToken.name) : 'ease-out'}</span>
+              <span>{duration}</span>
             </div>
           </article>
         </div>
@@ -238,8 +250,8 @@ export function FoundationsBand({
           value={picker.token.value}
           rows={colorRows}
           onClose={() => setPicker(null)}
-          onCommit={(css) => void state.token(picker.token, css, state.theme.hash)}
-          onBind={(ref) => void state.token(picker.token, `var(${ref})`, state.theme.hash)}
+          onCommit={saveColour}
+          onBind={(ref) => saveColour(`var(${ref})`)}
         />
       )}
     </section>

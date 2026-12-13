@@ -67,7 +67,7 @@ export const examples: Record<string, Json> = {
   import_tokens: { css: ':root { --color-surface: #ffffff; --radius-sm: 6px; }' },
   compare_url: { nodeId: 'n2', url: 'https://example.com' },
   import_paper: { content: '<div layer-name="Card" style={{ width: "320px", padding: "16px" }}><p>Hello</p></div>' },
-  search_icons: { query: 'arrow', prefix: 'lucide', limit: 2 },
+  search_icons: { query: 'arrow', style: 'outline', prefix: 'lucide', limit: 2 },
   report_issue: { title: 'Export stalls on large artboard', description: 'PNG export timed out at 2x scale on a 4000px tall board.', kind: 'bug' },
 };
 // Examples whose arguments depend on runtime state (random turn ids); the test checks these against their schema only.
@@ -186,6 +186,97 @@ export function fitCount(total: number, render: (count: number) => string, budge
   let low = Math.min(1, total), high = total - 1;
   while (low < high) { const mid = (low + high + 1) >> 1; if (render(mid).length <= budget) low = mid; else high = mid - 1; }
   return low;
+}
+
+// Keep rows intact where possible. A single huge thread/board can itself contain
+// lists or long strings, so each part names its location in the original JSON.
+function jsonPages(result: unknown, budget: number) {
+  const pages: object[][] = [];
+  let parts: object[] = [], used = 0;
+  function emit(part: object) {
+    const json = JSON.stringify(part);
+    if (json.length > budget) throw Error('Result path exceeds the read budget');
+    if (used + json.length > budget && parts.length) { pages.push(parts); parts = []; used = 0; }
+    parts.push(part);
+    used += json.length + 1;
+  }
+  function split(value: unknown, path: (string | number)[]) {
+    if (Array.isArray(value)) {
+      if (!value.length) { emit({ path, offset: 0, total: 0, items: [] }); return; }
+      for (let offset = 0; offset < value.length;) {
+        const page = { path, offset, total: value.length, items: [] as unknown[] };
+        let size = JSON.stringify(page).length, available = budget - used;
+        while (offset < value.length) {
+          size += JSON.stringify(value[offset]).length + Number(page.items.length > 0);
+          if (!page.items.length && size > available) available = budget;
+          if (size > available) break;
+          page.items.push(value[offset++]);
+        }
+        if (page.items.length) emit(page);
+        else { split(value[offset], [...path, offset]); offset++; }
+      }
+      return;
+    }
+    if (typeof value === 'string') {
+      if (!value.length) { emit({ path, offset: 0, total: 0, text: '' }); return; }
+      for (let offset = 0; offset < value.length;) {
+        const slice = (n: number) => ({ path, offset, total: value.length, text: value.slice(offset, offset + n) });
+        let length = fitCount(Math.min(value.length - offset, budget), n => JSON.stringify(slice(n)), budget);
+        if (length > 1 && offset + length < value.length) {
+          const last = value.charCodeAt(offset + length - 1), nextChar = value.charCodeAt(offset + length);
+          if (last >= 0xd800 && last <= 0xdbff && nextChar >= 0xdc00 && nextChar <= 0xdfff) length--;
+        }
+        emit(slice(length));
+        offset += length;
+      }
+      return;
+    }
+    if (!value || typeof value !== 'object') throw Error('Result path exceeds the read budget');
+    const fields = Object.entries(value);
+    if (!fields.length) { emit({ path, fields: {} }); return; }
+    let small: [string, unknown][] = [];
+    const large: [string, unknown][] = [];
+    for (const field of fields) {
+      if (JSON.stringify({ path, fields: Object.fromEntries([field]) }).length > budget) large.push(field);
+      else {
+        if (JSON.stringify({ path, fields: Object.fromEntries([...small, field]) }).length > budget) {
+          emit({ path, fields: Object.fromEntries(small) });
+          small = [];
+        }
+        small.push(field);
+      }
+    }
+    if (small.length) emit({ path, fields: Object.fromEntries(small) });
+    for (const [key, child] of large) split(child, [...path, key]);
+  }
+  split(result, []);
+  if (parts.length) pages.push(parts);
+  return pages;
+}
+
+// Keep the original result across requests, especially for expensive render checks.
+export function createJsonPager() {
+  const snapshots = new Map<string, { owner: string; pages: object[][]; expires: number; delivered: number }>();
+  return (tool: string, args: Json, session: unknown, cursor?: string, result?: unknown, limit = READ_BUDGET) => {
+    const owner = JSON.stringify([session, tool, args]);
+    const now = Date.now();
+    for (const [key, snapshot] of snapshots) if (snapshot.expires <= now) snapshots.delete(key);
+    const [key, index] = cursor === undefined ? ['page-' + crypto.randomUUID(), '0'] : cursor.split(':');
+    const current = Number(index);
+    const next = (page: number) => [{ tool, args: { ...args, cursor: `${key}:${page}` } }];
+    if (cursor === undefined) {
+      const budget = limit - JSON.stringify({ parts: [], next: next(Number.MAX_SAFE_INTEGER) }).length;
+      const pages = jsonPages(result, budget);
+      snapshots.set(key, { owner, pages, expires: now + 300_000, delivered: -1 });
+      if (snapshots.size > 8) snapshots.delete(snapshots.keys().next().value!);
+    }
+    const snapshot = snapshots.get(key);
+    if (!snapshot || snapshot.owner !== owner || !snapshot.pages[current] || current > snapshot.delivered + 1 || (cursor !== undefined && cursor !== `${key}:${current}`)) {
+      throw Error('Invalid or expired cursor. Repeat the original call.');
+    }
+    snapshot.delivered = Math.max(snapshot.delivered, current);
+    return { parts: snapshot.pages[current], ...(current + 1 < snapshot.pages.length ? { next: next(current + 1) } : {}) };
+  };
 }
 
 // Last line of defence for any tool: text above the cap is cut and says so.

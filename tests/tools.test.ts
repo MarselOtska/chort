@@ -14,6 +14,7 @@ import { createFocus } from '../src/core/focus.ts';
 import { createTurns } from '../src/core/turns.ts';
 import { createAgents } from '../src/core/agents.ts';
 import { createToolRegistry } from '../src/core/tools/registry.ts';
+import { createJsonPager } from '../src/core/tools/contract.ts';
 import { createMcp } from '../src/core/mcp.ts';
 import { createAssets } from '../src/core/assets.ts';
 import { createExporter } from '../src/core/export.ts';
@@ -36,6 +37,7 @@ async function setup() {
     fontFamilies: vi.fn(async () => ['Inter']), imageJpeg: vi.fn(async () => ({ data: 'AA==', width: 2, height: 1 })), combinedPdf: vi.fn(async () => Uint8Array.from([37,80,68,70])),
     textValues: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, 'Red & Blue']))),
     check: vi.fn(async (_id: string, _nodes?: string[]) => ({ issues: [] })), rect: vi.fn(async () => ({ x: 0, y: 0, width: 200, height: 50 })),
+    measureContent: vi.fn(async () => ({ width: 200, height: 50 })),
     capture: vi.fn(async (_nodeId: string, _format: string, _scale: number, _options?: unknown): Promise<{ bytes: Uint8Array; mime: string; box?: { x: number; y: number; width: number; height: number } }> => ({ bytes: Uint8Array.from([1, 2, 3]), mime: 'image/webp', box: { x: 0, y: 0, width: 200, height: 50 } })), record: vi.fn(async (_nodeId: string, format: string, _scale: number, _seconds: number) => ({ bytes: Uint8Array.from([0, 0, 0, 0]), mime: `video/${format}` })),
     close: vi.fn(async () => {}),
   };
@@ -235,6 +237,68 @@ test('MCP serves 2025 and 2026 tool lists with text-only result content', async 
   }
 });
 
+test('Code MCP traverses 150 boards, long comments and nested check findings without repeating the work', async () => {
+  const h = await setup(), file = 'App.chort-code';
+  const boards = Array.from({ length: 150 }, (_, i) => ({ id: `board-${i}`, name: 'Board '.repeat(40), row: i }));
+  const long = '"\n\\😀'.repeat(8000);
+  const findings = boards.map(({ id, name }) => ({ rule: id, detail: name }));
+  const results: Record<string, unknown> = {
+    boards: { file, trusted: true, boards },
+    comments: [{ id: 'c1', messages: [{ text: long }, { text: 'End' }] }, { id: 'c2' }],
+    check: { ok: false, rev: 'abc', boards: [{ boardId: 'main', findings }], diagnostics: long },
+    selection: { boardId: 'main' },
+  };
+  const call = vi.fn(async (action: string, _args: unknown) => results[action]);
+  const server = createServer(createMcp({ registry: h.registry, code: { call } as any }));
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw Error('No server address');
+  const rpc = async (name: string, args: object, session = 'a') => {
+    const response = await fetch(`http://127.0.0.1:${address.port}/mcp?profile=code`, {
+      method: 'POST', headers: { accept: 'application/json, text/event-stream', 'content-type': 'application/json', 'MCP-Protocol-Version': '2025-11-25', 'Mcp-Session-Id': session },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+    });
+    const raw = await response.text();
+    const { result } = JSON.parse(raw.startsWith('event:') ? raw.split('\n').find(line => line.startsWith('data:'))!.slice(5) : raw);
+    expect(result.content[0].text.length).toBeLessThanOrEqual(24_000);
+    return result;
+  };
+  try {
+    expect(JSON.parse((await rpc('get_selection', { file })).content[0].text)).toEqual(results.selection);
+    for (const [tool, action] of [['list_boards', 'boards'], ['list_comments', 'comments'], ['check_board', 'check']]) {
+      const reconstructed: any = action === 'comments' ? [] : {};
+      let args = { file, ...(action === 'check' && { final: true }) }, count = 0;
+      for (;;) {
+        const response = await rpc(tool, args);
+        const page = JSON.parse(response.content[0].text);
+        for (const { path, fields, items, offset, text } of page.parts) {
+          let target = reconstructed;
+          for (const [index, key] of path.entries()) {
+            if (text !== undefined && index === path.length - 1) {
+              expect((target[key] ?? '').length).toBe(offset);
+              target[key] = (target[key] ?? '') + text;
+            } else target = target[key] ??= typeof path[index + 1] === 'number' || (items && index === path.length - 1) ? [] : {};
+          }
+          if (fields) Object.assign(target, fields);
+          if (items) { expect(target.length).toBe(offset); target.push(...items); }
+        }
+        if (!page.next) break;
+        expect(++count).toBeLessThan(20);
+        expect(page.next[0].tool).toBe(tool);
+        args = page.next[0].args;
+        if (count === 1) expect((await rpc(tool, args, 'b')).isError).toBe(true);
+      }
+      expect(count).toBeGreaterThan(0);
+      expect(reconstructed).toEqual(results[action]);
+    }
+    expect(call).toHaveBeenCalledTimes(4);
+    expect(call).toHaveBeenCalledWith('check', expect.objectContaining({ final: true }));
+  } finally {
+    h.turns.close(); await h.open.close();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
 test('cancellation after browser stage rolls back without publishing a document', async () => {
   const h = await setup();
   await h.registry.call('open_file', { name: 'Cancelled' }, 'Codex');
@@ -312,6 +376,114 @@ test('open_file records what the agent saw, so the next read reports only later 
     expect(info.humanChanges).toMatchObject({ sinceRev: rev });
     expect(info.humanChanges.summary).toContain('Human Board');
   } finally { h.turns.close(); await h.open.close(); }
+});
+
+test('each session receives the selected target, feedback, brief and theme changes on its next successful summary', async () => {
+  const h = await setup();
+  try {
+    const fileId = 'Resume.chort';
+    const call = async (session: string, tool: string, args: Record<string, unknown> = {}) => {
+      const { text } = await h.registry.call(tool, args, 'Codex', undefined, session);
+      return JSON.parse(text.slice(text.indexOf('\n') + 1));
+    };
+    await call('a', 'open_file', { name: 'Resume' });
+    const board = (await call('a', 'create_artboard', { name: 'Card', styles: { width: '100px', height: '200px' } })).created[0].id;
+    await call('a', 'create_component', { nodeId: board });
+    const neighbor = (await call('a', 'create_artboard', { name: 'Pricing', styles: { width: '400px', height: '200px' } })).created[0].id;
+    await call('a', 'set_notes', { notes: [{ id: board, note: 'Use compact spacing' }, { id: 'brief', note: 'Original' }] });
+    const review = await call('a', 'check_design', { nodeId: board });
+    expect(review).toMatchObject({ notes: [{ id: board, note: 'Use compact spacing' }], neighboringBoards: [{ id: neighbor, name: 'Pricing' }] });
+    await call('a', 'get_basic_info');
+    expect((await call('b', 'open_file', { fileId })).brief).toBe('Original');
+    const { store } = await h.open.get(fileId), sinceRev = store.rev;
+    const human = { kind: 'human' as const, id: 'local', name: 'You' };
+    await store.commit(human, 'edit', { name: 'batch', args: { operations: [
+      { name: 'setBrief', args: { brief: 'Updated' } },
+      { name: 'setTokens', args: { set: { '--bg': '#fff' }, themes: { dark: { '--bg': '#000' } } } },
+      { name: 'setTheme', args: { ids: [board], theme: 'dark' } },
+      { name: 'addComment', args: { nodeId: board, offset: { x: 0, y: 0 }, author: human, text: 'Check spacing', at: new Date().toISOString() } },
+    ] } });
+    h.focus.select({}, fileId, [board]);
+    expect(await call('a', 'get_selection')).toMatchObject([{ id: board }]);
+    await call('a', 'open_file', { name: 'Other' });
+    expect((await call('a', 'get_basic_info')).selection).toBeUndefined();
+    expect((await call('b', 'get_basic_info', { cursor: 'pages:0' })).humanChanges).toBeUndefined();
+    h.stage.fontFamilies.mockRejectedValueOnce(Error('read failed'));
+    await expect(call('b', 'get_basic_info')).rejects.toThrow('read failed');
+    for (const session of ['a', 'b']) {
+      expect(await call(session, 'get_basic_info', { fileId })).toMatchObject({
+        rev: store.rev, brief: 'Updated', selection: [{ id: board, artboard: board, theme: 'dark' }],
+        notes: [{ id: board, note: 'Use compact spacing' }], components: [{ id: board, name: 'Card' }],
+        openComments: [{ nodeId: board, preview: 'Check spacing' }],
+        humanChanges: { sinceRev, briefChanged: true, themes: { added: ['dark'] }, changed: [{ id: board, fields: ['theme'] }] },
+      });
+      const repeat = await call(session, 'get_basic_info', { fileId });
+      expect(repeat.brief).toBeUndefined();
+      expect(repeat.humanChanges).toBeUndefined();
+    }
+  } finally { h.turns.close(); await h.open.close(); }
+});
+
+test('an escaped brief stays pending until the last summary page is delivered', async () => {
+  const h = await setup();
+  try {
+    const fileId = 'Escaped.chort', brief = '"'.repeat(16_000);
+    await h.registry.call('open_file', { name: 'Escaped' }, 'Codex');
+    await h.registry.call('set_notes', { fileId, notes: [{ id: 'brief', note: brief }] }, 'Claude Code');
+    const read = async (args = { fileId }) => {
+      const { text } = await h.registry.call('get_basic_info', args, 'Codex');
+      expect(text.length).toBeLessThanOrEqual(24_000);
+      return JSON.parse(text.slice(fileId.length + 1));
+    };
+    expect((await read()).next[0].args.cursor).toMatch(/^page-/);
+    let page = await read(), received = '';
+    for (;;) {
+      for (const part of page.parts) if (part.path[0] === 'brief') received += part.text;
+      if (!page.next) break;
+      page = await read(page.next[0].args);
+    }
+    expect(received).toBe(brief);
+    expect((await read()).humanChanges).toBeUndefined();
+  } finally { h.turns.close(); await h.open.close(); }
+});
+
+test('multi-commit fitToContent writes advance lastSeen without reporting self edits as humanChanges', async () => {
+  const h = await setup();
+  try {
+    const fileId = 'FitSeen.chort';
+    const call = async (tool: string, args: Record<string, unknown> = {}) => {
+      const { text } = await h.registry.call(tool, args, 'Codex', undefined, 's1');
+      return JSON.parse(text.slice(text.indexOf('\n') + 1));
+    };
+    await call('open_file', { name: 'FitSeen' });
+    const board = (await call('create_artboard', { fileId, name: 'Card', styles: { width: '320px', height: '100px' } })).created[0].id;
+    h.stage.measureContent.mockResolvedValueOnce({ width: 320, height: 240 });
+    await call('write_html', { fileId, targetNodeId: board, mode: 'insert-children', html: '<p>Hi</p>', fitToContent: 'height' });
+    expect((await call('get_basic_info', { fileId })).humanChanges).toBeUndefined();
+    const { store } = await h.open.get(fileId);
+    await store.commit({ kind: 'human', id: 'local', name: 'You' }, 'edit', { name: 'setNote', args: { id: board, note: 'Tweak' } });
+    expect((await call('get_basic_info', { fileId })).humanChanges?.changed).toContainEqual(expect.objectContaining({ id: board, fields: ['note'] }));
+  } finally { h.turns.close(); await h.open.close(); }
+});
+
+test('createJsonPager keeps UTF-16 surrogate pairs intact and rejects oversized primitives cleanly', () => {
+  const pager = createJsonPager();
+  const emoji = 'a' + '😀'.repeat(60);
+  let page = pager('t', {}, 's', undefined, { text: emoji }, 220);
+  let joined = '';
+  for (;;) {
+    for (const part of page.parts as { text?: string }[]) {
+      if (part.text !== undefined) {
+        expect(part.text).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/);
+        joined += part.text;
+      }
+    }
+    if (!page.next) break;
+    page = pager('t', {}, 's', page.next[0].args.cursor, undefined, 220);
+  }
+  expect(joined).toBe(emoji);
+  expect(() => pager('t', {}, 's', undefined, { ['k'.repeat(120)]: null }, 220)).toThrow(/read budget/i);
+  expect(() => pager('t', {}, 's', undefined, { ['k'.repeat(120)]: 42 }, 220)).toThrow(/read budget/i);
 });
 
 test('screenshot reports the clipped region dimensions', async () => {

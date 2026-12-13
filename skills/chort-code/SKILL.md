@@ -38,7 +38,7 @@ Allowed: React 19, Tailwind v4, `motion/react`, `lucide-react`, unstyled Radix f
 4. **Repeating Components before screen 2.** Extract shared chrome into `components/` (`system.components`) with desktop + mobile `widths` and `states`; capture both.
 5. **Rule of Two.** When a second board imports from `ui/`, `components/`, or `sections/`, register it in `system`. Keep `unregisteredRepeats` and `unusedItems` clear.
 6. **Motion & comments.** Read `motion.md` for animations/`holdReady`. Fix comments (`file:line:col`) or port-pin threads in shared items; resolve with one-line note.
-7. **Finish.** Clear `seeded` (`origin <id> --done`), make `check` `ok` true (types, lint, render, heuristic `findings`, `coverage`), capture finals, and report diffs.
+7. **Finish.** Clear `seeded` (`origin <id> --done`), run `check --final` (`check_board` with `final: true`) (types, lint, render, heuristic `findings`, `coverage`), capture finals, and report diffs.
 
 ## Craft floor
 

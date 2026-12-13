@@ -42,7 +42,7 @@ export function mountFrame() {
           if (m.type === 'dblclick' && (!short(m.text,16000) || typeof m.editable !== 'boolean' ||
               (m.editable && !(typeof m.hash === 'string' && /^[a-f0-9]{64}$/.test(m.hash))))) return;
           if (m.type === 'selection') void fetch('/api/code/selection',{ method:'POST', headers:{'content-type':'application/json'},
-            body:JSON.stringify({file,boardId,source:m.source,instanceHint:m.instanceHint}) }).catch(()=>{});
+            body:JSON.stringify({file,boardId,source:m.source,instanceHint:m.instanceHint,rect:m.rect,hash:m.hash}) }).catch(()=>{});
           break;
         default: return;
       }

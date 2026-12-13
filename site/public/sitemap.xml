@@ -1,12 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url><loc>https://chort.design/</loc><lastmod>2026-12-06</lastmod></url>
+  <url><loc>https://chort.design/</loc><lastmod>2026-12-10</lastmod></url>
+  <url><loc>https://chort.design/compare</loc><lastmod>2026-12-10</lastmod></url>
   <url><loc>https://chort.design/download</loc><lastmod>2026-12-11</lastmod></url>
-  <url><loc>https://chort.design/changelog</loc><lastmod>2026-12-08</lastmod></url>
+  <url><loc>https://chort.design/changelog</loc><lastmod>2026-12-13</lastmod></url>
   <url><loc>https://chort.design/guides</loc><lastmod>2026-11-27</lastmod></url>
   <url><loc>https://chort.design/alternatives/paper</loc><lastmod>2026-11-27</lastmod></url>
-  <url><loc>https://chort.design/alternatives/pencil</loc><lastmod>2026-11-27</lastmod></url>
+  <url><loc>https://chort.design/alternatives/pencil</loc><lastmod>2026-12-10</lastmod></url>
   <url><loc>https://chort.design/alternatives/figma</loc><lastmod>2026-11-27</lastmod></url>
+  <url><loc>https://chort.design/alternatives/onlook</loc><lastmod>2026-12-10</lastmod></url>
+  <url><loc>https://chort.design/alternatives/penpot</loc><lastmod>2026-12-10</lastmod></url>
   <url><loc>https://chort.design/guides/figma-mcp-vs-agent-design-canvas</loc><lastmod>2026-11-27</lastmod></url>
   <url><loc>https://chort.design/guides/paper-vs-pencil-vs-onlook</loc><lastmod>2026-11-27</lastmod></url>
   <url><loc>https://chort.design/guides/best-design-tools-for-claude-code</loc><lastmod>2026-11-27</lastmod></url>

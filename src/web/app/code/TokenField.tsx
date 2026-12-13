@@ -23,16 +23,23 @@ function TokenGlyph({ token }: { token: CodeToken }) {
 }
 
 export function TokenField({ token, state }: { token: CodeToken; state: ProjectState }) {
-  const hint = `${token.name} · ${token.uses} ${token.uses === 1 ? 'use' : 'uses'}`;
+  const label = token.theme ? `${token.theme} · ${token.name}` : token.name;
+  const hint = `${label} · ${token.uses} ${token.uses === 1 ? 'use' : 'uses'}`;
   const [edit, setEdit] = useState<{ value: string; hash: string; token: CodeToken } | null>(null);
-  const [picker, setPicker] = useState<DOMRect | null>(null);
+  const [picker, setPicker] = useState<{ anchor: DOMRect; hash: string } | null>(null);
   const cancelled = useRef(false);
   const save = () => {
     if (edit && !cancelled.current) void state.token(edit.token, edit.value.trim(), edit.hash);
     setEdit(null);
   };
+  function saveColour(value: string) {
+    if (!picker) return;
+    void state.token(token, value, picker.hash).then((hash) => {
+      if (hash) setPicker((p) => p === picker ? { ...p, hash } : p);
+    });
+  }
   const colorRows = state.theme.tokens
-    .filter((t) => t.group === 'Colors' && t.name !== token.name)
+    .filter((t) => !t.theme && t.group === 'Colors' && t.name !== token.name)
     .map((t) => ({ key: t.name, label: shortTokenName(t.name), detail: t.value, swatch: t.value, checked: token.value === `var(${t.name})` }));
 
   return (
@@ -40,14 +47,14 @@ export function TokenField({ token, state }: { token: CodeToken; state: ProjectS
       {token.group === 'Colors' ? (
         <PlainButton
           className="code-swatch-btn"
-          aria-label={`Pick colour for ${token.name}`}
+          aria-label={`Pick colour for ${label}`}
           aria-haspopup="dialog"
           aria-expanded={!!picker}
           disabled={state.editing}
           onClick={(e) => {
             e.stopPropagation();
             const box = (e.currentTarget.closest('.code-token-row') ?? e.currentTarget).getBoundingClientRect();
-            setPicker(picker ? null : box);
+            setPicker(picker ? null : { anchor: box, hash: state.theme.hash });
           }}
         >
           <Swatch background={edit?.value ?? token.value} />
@@ -55,9 +62,9 @@ export function TokenField({ token, state }: { token: CodeToken; state: ProjectS
       ) : (
         <TokenGlyph token={token} />
       )}
-      <span className="code-token-name">{shortTokenName(token.name)}</span>
+      <span className="code-token-name">{token.theme && token.theme + " · "}{shortTokenName(token.name)}</span>
       <Field
-        aria-label={`Edit ${token.name}`}
+        aria-label={`Edit ${label}`}
         className="field-inline code-token-input mono"
         value={edit?.value ?? token.value}
         disabled={state.editing}
@@ -81,13 +88,13 @@ export function TokenField({ token, state }: { token: CodeToken; state: ProjectS
       />
       {picker && (
         <ColourPicker
-          anchor={picker}
-          label={token.name}
+          anchor={picker.anchor}
+          label={label}
           value={token.value}
           rows={colorRows}
           onClose={() => setPicker(null)}
-          onCommit={(css) => void state.token(token, css, state.theme.hash)}
-          onBind={(ref) => void state.token(token, `var(${ref})`, state.theme.hash)}
+          onCommit={saveColour}
+          onBind={(ref) => saveColour(`var(${ref})`)}
         />
       )}
     </div>
@@ -97,14 +104,14 @@ export function TokenField({ token, state }: { token: CodeToken; state: ProjectS
 export function ColorRow({
   label,
   prop,
-  source,
+  source, hash,
   computed,
   token,
   state,
 }: {
   label: string;
   prop: string;
-  source: string;
+  source: string; hash?: string;
   computed: string;
   token?: CodeToken;
   state: ProjectState;
@@ -117,7 +124,7 @@ export function ColorRow({
   const swatchBg = token ? token.value : transparent ? 'transparent' : computed;
   const alpha = alphaText(swatchBg);
   const colorRows = state.theme.tokens
-    .filter((t) => t.group === 'Colors')
+    .filter((t) => !t.theme && t.group === 'Colors')
     .map((t) => ({ key: t.name, label: shortTokenName(t.name), detail: t.value, swatch: t.value, checked: token?.name === t.name }));
 
   const commitText = () => {
@@ -128,9 +135,9 @@ export function ColorRow({
     const next = draft.trim();
     setDraft(null);
     if (!next || next === display) return;
-    const match = state.theme.tokens.find((t) => t.group === 'Colors' && (shortTokenName(t.name) === next || t.name === next));
-    if (match) void state.style(source, prop, `var(${match.name})`);
-    else void state.style(source, prop, next);
+    const match = state.theme.tokens.find((t) => !t.theme && t.group === 'Colors' && (shortTokenName(t.name) === next || t.name === next));
+    if (match) void state.style(source, hash, prop, `var(${match.name})`);
+    else void state.style(source, hash, prop, next);
   };
 
   return (
@@ -182,9 +189,9 @@ export function ColorRow({
           token={token?.name}
           rows={colorRows}
           onClose={() => setPicker(null)}
-          onCommit={(css) => void state.style(source, prop, css)}
-          onBind={(name) => void state.style(source, prop, `var(${name})`)}
-          onDetach={token ? () => void state.style(source, prop, token.value) : undefined}
+          onCommit={(css) => void state.style(source, hash, prop, css)}
+          onBind={(name) => void state.style(source, hash, prop, `var(${name})`)}
+          onDetach={token ? () => void state.style(source, hash, prop, token.value) : undefined}
         />
       )}
     </div>

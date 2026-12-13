@@ -11,6 +11,7 @@ export const stepsSchema = z.array(z.union([
   z.strictObject({ key: z.string().min(1).max(40) }), z.strictObject({ at: z.int().min(0).max(10000) }),
 ])).max(32);
 const boardLink = z.object({ to: id, label: z.string().min(1).max(60).optional() });
+export const acceptedDrift = z.object({ fingerprint: z.string().regex(/^[a-f0-9]{64}$/), reason: z.string().trim().min(1).max(500) });
 export const originSchema = z.object({
   file: z.string().min(1).max(1024),
   nodeId: z.string().min(1).max(128),
@@ -18,6 +19,7 @@ export const originSchema = z.object({
   rev: z.int().nonnegative(),
   portId: id.optional(),
   seeded: z.boolean().optional(),
+  acceptedDrift: acceptedDrift.optional(),
 });
 export type Origin = z.infer<typeof originSchema>;
 const board = z.object({
@@ -98,7 +100,7 @@ type Call<P,R> = { params: P; result: R };
 type ThumbSize = { width: number; height: number };
 type Layout = Project & { trusted: boolean; boards: (Board & { row: number; columns: View[] })[]; system?: Manifest['system']; systemUsage?: SystemUsage; boardThumbs?: Record<string, string>; boardThumbSizes?: Record<string, ThumbSize>; portRefs?: Record<string, string> };
 export type Status = { revision?: number; running: boolean; origin: string | null; error: string | null };
-export type CodeToken = { name: string; value: string; group: 'Colors' | 'Radius' | 'Type' | 'Spacing' | 'Motion' | 'Other'; uses: number };
+export type CodeToken = { name: string; theme?: string; value: string; group: 'Colors' | 'Radius' | 'Type' | 'Spacing' | 'Motion' | 'Other'; uses: number };
 export type OutlineNode = { source: string; tag: string; label: string; depth: number; instanceHint: number };
 export type FrameRect = { x: number; y: number; width: number; height: number };
 export type FramePick = { content?: {value:string; expression:string | null}; editable?: boolean; hash?: string; offset?: {x:number;y:number}; source: string; instanceHint: number; rect: FrameRect; styles: Record<string,string>; tokens: Record<string,string> };
@@ -113,11 +115,16 @@ export type PromoteResult = {
   assetsCopied: number;
   warnings: string[];
 };
+export type ReviewResult = {
+  errors: string[];
+  findings: { rule: string; detail: string; heuristic?: boolean }[];
+  portDrift?: { diffPct: number; worstRegion?: FrameRect; fingerprint: string; accepted?: string };
+};
 export type CodeMethods = {
   'code/create': Call<{ name: string },FileInfo>;
   'code/open': Call<Project,Project & { trusted: boolean; manifest: Manifest; systemUsage?: SystemUsage; thumb: string | null; boardThumbs?: Record<string, string>; boardThumbSizes?: Record<string, ThumbSize>; portRefs?: Record<string, string>; folder: string; packages: number | null }>;
   'code/promote': Call<{ sourceFile: string; nodeIds?: string[]; target?: { file: string; mode?: PromoteMode; targetBoardId?: string }; name?: string; includeTokens?: boolean },PromoteResult>;
-  'code/origin': Call<Project & { id: string; action: 'refresh' | 'clear-seeded' | 'unlink' },{ ok: true; origin?: Origin }>;
+  'code/origin': Call<Project & { id: string; action: 'refresh' | 'clear-seeded' | 'unlink' | 'accept-drift' | 'diff'; offset?: number; accept?: z.infer<typeof acceptedDrift> },{ ok: true; origin?: Origin; offset?: number; warnings?: string[]; total?: number; nextOffset?: number; created?: number; skipped?: number; threads?: Thread[] }>;
   'code/to-canvas': Call<Project & { boardId: string; targetFile?: string; name?: string },{ file: string; nodeIds: string[]; warnings: string[] }>;
   'code/trust': Call<Project & { trusted?: boolean },{ trusted: boolean }>;
   'code/link': Call<Project & { root: string },{ linkedRoot: string; root: string }>;
@@ -127,16 +134,22 @@ export type CodeMethods = {
   'code/status': Call<Project,Status>;
   'code/stop': Call<Project,Status>;
   'code/restart': Call<Project,Status>;
-  'code/selection': Call<Project & Partial<Target>,(Target & { hash: string }) | null>;
+  'code/selection': Call<Project & Partial<Target> & { hash?: string; rect?: FrameRect },(Target & { hash: string; rect?: FrameRect }) | null>;
   'code/comments': Call<Project & { boardId?: string },Thread[]>;
   'code/comment': Call<Project & Target & { text: string; offset?: { x: number; y: number }; edit?: Edit },Thread>;
   'code/reply': Call<Project & { id: string; text: string },Thread>;
   'code/resolve': Call<Project & { id: string; resolved?: boolean },Thread>;
   'code/delete-comment': Call<Project & { id: string },Thread>;
   'code/text': Call<Project & { source: string; hash: string; text: string },PatchResult>;
-  'code/style': Call<Project & { source: string; prop?: string; value?: string; hash?: string; revert?: string },PatchResult>;
-  'code/tokens': Call<Project,{ hash: string; tokens: CodeToken[] }>;
-  'code/token': Call<Project & { name: string; value: string; hash?: string },PatchResult>;
+  'code/style': Call<Project & { source: string; prop?: string; value?: string; hash: string; revert?: string },PatchResult>;
+  'code/tokens': Call<Project,{ hash: string; source?: string; tokens: CodeToken[] }>;
+  'code/token': Call<Project & { name: string; theme?: string; value: string; hash?: string },PatchResult>;
   'code/capture': Call<Inspect & { boardId: string; format?: 'png' | 'webp'; fullPage?: boolean; inline?: boolean },{ boardId: string; path: string; rev: string; viewport: View; steps: Steps; mime: string; fullPage?: boolean; data?: string }>;
-  'code/check': Call<Inspect,{ ok: boolean; rev: string; diagnostics: string; lint: { file: string; line: number; rule: string; message?: string }[]; boards: { boardId: string; errors: string[]; findings: { rule: string; detail: string; heuristic?: boolean }[] }[]; elements?: { elementId: string; errors: string[]; findings: { rule: string; detail: string; heuristic?: boolean }[] }[]; components?: { componentId: string; errors: string[]; findings: { rule: string; detail: string; heuristic?: boolean }[] }[]; coverage?: { unregisteredRepeats: UnregisteredRepeat[]; unusedItems: string[]; layerViolations?: LayerViolation[]; orphanModules?: string[] }; seeded?: string[] }>;
+  'code/check': Call<Inspect & { final?: boolean },{
+    ok: boolean; rev: string; scope: 'quick' | 'final' | 'custom'; diagnostics: string;
+    lint: { file: string; line: number; rule: string; message?: string }[];
+    boards: (ReviewResult & { boardId: string })[];
+    elements?: (ReviewResult & { elementId: string })[];
+    components?: (ReviewResult & { componentId: string })[];
+    coverage?: { unregisteredRepeats: UnregisteredRepeat[]; unusedItems: string[]; layerViolations?: LayerViolation[]; orphanModules?: string[] }; seeded?: string[] }>;
 };

@@ -128,11 +128,17 @@ export function normalize(html: string, target: NormalizeTarget): Normalized {
       const validSrc = tag === 'img'
         ? /^(?:https?:\/\/|\.?\.?\/|assets\/|\/assets\/|data:image\/)/i.test(src) && !/^\/\//.test(src)
         : /^(?:https?:\/\/|\.?\.?\/|assets\/|\/assets\/)/i.test(src) && !/^\/\//.test(src);
-      if (!validSrc) { warnings.push(`${tag === 'img' ? 'image' : 'video'} source removed: ${src.slice(0, 80)}`); return null; }
-      if (!src.startsWith('assets/') && !src.startsWith('/assets/') && !/^data:image\//i.test(src)) warnings.push(`asset unresolved: ${src.slice(0, 80)}`);
-      if (tag === 'img') return { id, type: 'image', name: named || 'Image', tag, src, styles, ...(element.hasAttribute('alt') ? { alt: element.getAttribute('alt') ?? '' } : {}) };
+      for (const axis of ['width', 'height']) {
+        const size = element.getAttribute(axis);
+        if (size && /^\d+$/.test(size) && !styles.some(([key]) => key === axis)) styles.push([axis, `${size}px`]);
+      }
+      if (!validSrc) {
+        warnings.push(`${tag === 'img' ? 'image' : 'video'} source removed: ${src.slice(0, 80)}`);
+        if (!styles.some(([key]) => key === 'width' || key === 'height')) return null;
+      } else if (!src.startsWith('assets/') && !src.startsWith('/assets/') && !/^data:image\//i.test(src)) warnings.push(`asset unresolved: ${src.slice(0, 80)}`);
+      if (tag === 'img') return { id, type: 'image', name: named || 'Image', tag, ...(validSrc ? { src } : {}), styles, ...(element.hasAttribute('alt') ? { alt: element.getAttribute('alt') ?? '' } : {}) };
       const video = Object.fromEntries((['loop', 'muted', 'autoplay'] as const).filter(flag => element.hasAttribute(flag)).map(flag => [flag, true]));
-      return { id, type: 'video', name: named || 'Video', tag, src, styles, ...(Object.keys(video).length ? { video } : {}) };
+      return { id, type: 'video', name: named || 'Video', tag, ...(validSrc ? { src } : {}), styles, ...(Object.keys(video).length ? { video } : {}) };
     }
     if (tag === 'input') return { id, type: 'text', name: named || 'Input', tag, styles, inputType: element.getAttribute('type') || 'text', ...(element.hasAttribute('placeholder') ? { placeholder: element.getAttribute('placeholder') ?? '' } : {}) };
     const layoutItems = /^(?:inline-)?(?:flex|grid)$/.test((element as HTMLElement).style.display);

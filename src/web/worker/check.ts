@@ -34,7 +34,7 @@ function luminance(rgb: number[]): number {
   return .2126 * r + .7152 * g + .0722 * b;
 }
 // elementsFromPoint only sees the viewport, so scroll into view only when the element's center is outside the viewport; an unreachable board falls back to its ancestors.
-function background(element: HTMLElement): { rgb?: number[]; unchecked?: boolean; scrolled?: boolean } {
+function background(element: HTMLElement, foreground: number[] | null): { rgb?: number[]; ink?: number[]; unchecked?: boolean; scrolled?: boolean } {
   let box = element.getBoundingClientRect();
   let scrolled = false;
   const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
@@ -48,17 +48,23 @@ function background(element: HTMLElement): { rgb?: number[]; unchecked?: boolean
   const from = stack.indexOf(element);
   const behind: Element[] = from >= 0 ? stack.slice(from) : [];
   if (from < 0) for (let layer: Element | null = element; layer; layer = layer.parentElement) behind.push(layer);
-  const layers: [number, number, number, number][] = [];
+  // Paint the text and a neighbouring background pixel together. Group opacity fades both onto the next backdrop.
+  const ink = foreground ? foreground.slice(0, 3).map(c => c * foreground[3]) : [0, 0, 0];
+  ink.push(foreground?.[3] ?? 0);
+  const paper = [0, 0, 0, 0];
   for (const layer of behind) {
     const css = getComputedStyle(layer);
-    // A shader fill paints on a child canvas that hit testing skips.
-    if (css.backgroundImage !== 'none' || layer.querySelector(':scope > canvas')) return { unchecked: true, scrolled };
-    const parsed = color(css.backgroundColor);
-    if (parsed && parsed[3] > 0) { layers.push(parsed); if (parsed[3] >= 1) break; }
+    const opacity = Number(css.opacity || 1), group = opacity < 1 && layer.contains(element);
+    if (paper[3] < 1 && (css.backgroundImage !== 'none' || layer.querySelector(':scope > canvas'))) return { unchecked: true, scrolled };
+    const bg = color(css.backgroundColor) ?? [0, 0, 0, 0];
+    for (const pixel of [ink, paper]) {
+      const weight = (1 - pixel[3]) * bg[3] * (group ? 1 : opacity);
+      for (let i = 0; i < 3; i++) pixel[i] = (pixel[i] + weight * bg[i]) * (group ? opacity : 1);
+      pixel[3] = (pixel[3] + weight) * (group ? opacity : 1);
+    }
   }
-  let rgb = [255, 255, 255];
-  for (const [r, g, b, alpha] of layers.reverse()) rgb = [r, g, b].map((channel, i) => channel * alpha + rgb[i] * (1 - alpha));
-  return { rgb, scrolled };
+  const onWhite = (pixel: number[]) => pixel.slice(0, 3).map(c => c + 255 * (1 - pixel[3]));
+  return { rgb: onWhite(paper), ink: onWhite(ink), scrolled };
 }
 
 const COLOR_TOKEN = /^(?:#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})|(?:rgba?|hsla?|oklch|color)\(.+\))$/i;
@@ -199,17 +205,20 @@ function checkOnce(renderer: Renderer, rootId: string, platformFonts?: Record<st
       const outer = rect(renderer, boundary.id);
       if (outer && (box.x < outer.x - .5 || box.y < outer.y - .5 || box.x + box.width > outer.x + outer.width + .5 || box.y + box.height > outer.y + outer.height + .5)) { issues.push({ rule: 'overflow', nodeId: node.id, message: `${node.name} leaves ${boundary.name}; resize or wrap it, or let ${boundary.name} grow` }); break; }
     }
+    if (element.tagName === 'IMG' && (element as HTMLImageElement).complete && !(element as HTMLImageElement).naturalWidth ||
+        element.tagName === 'VIDEO' && (!element.getAttribute('src') || (element as HTMLVideoElement).error)) {
+      issues.push({ rule: 'missing-media', nodeId: node.id, message: `${node.name} has no available ${node.type} source` });
+    }
     if (node.type === 'text') {
+      if (['clip', 'hidden'].includes(css.overflowY) && !(parseInt(css.webkitLineClamp) > 0) && element.scrollHeight > element.clientHeight + 1) issues.push({ rule: 'overflow', nodeId: node.id, message: `${node.name} text is clipped vertically; let its height grow` });
       if (css.textOverflow !== 'ellipsis' && element.scrollWidth > element.clientWidth + 1) issues.push({ rule: 'overflow', nodeId: node.id, message: `${node.name} text exceeds its box; widen it or let it wrap` });
       const size = Number.parseFloat(css.fontSize);
       if (size < 12) issues.push({ rule: 'tiny-text', nodeId: node.id, message: `${node.name} is ${size}px; use 12px or more` });
-      const bg = background(element);
+      const fg = color(css.color), bg = background(element, fg);
       if (bg.scrolled) scrolled = true;
-      const fg = color(css.color);
       if (bg.unchecked) issues.push({ rule: 'contrast', nodeId: node.id, message: `${node.name} is over an image or gradient`, status: 'unchecked' });
-      else if (bg.rgb && fg) {
-        const effective = fg.slice(0, 3).map((channel, index) => channel * fg[3] + bg.rgb![index] * (1 - fg[3]));
-        const a = luminance(effective), b = luminance(bg.rgb), ratio = (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+      else if (bg.rgb && bg.ink && fg) {
+        const a = luminance(bg.ink), b = luminance(bg.rgb), ratio = (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
         const threshold = size >= 24 || (size >= 18.66 && Number(css.fontWeight) >= 700) ? 3 : 4.5;
         if (ratio < threshold) issues.push({ rule: 'contrast', nodeId: node.id, message: `${node.name} contrast is ${ratio.toFixed(1)}:1, needs ${threshold}:1` });
       }

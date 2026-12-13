@@ -1,0 +1,20 @@
+---
+import Base from '../layouts/Base.astro';
+import '../../../src/web/app/tokens.css';
+import { ComparePage } from '../Compare.tsx';
+
+const title = 'How chort compares: Paper, pen.dev & Figma MCP';
+const description = 'chort, Paper, pen.dev and Figma MCP compared on price, how often your coding agent can call each canvas and where your design files live.';
+const url = 'https://chort.design/compare';
+const jsonld = {"@context":"https://schema.org","@graph":[
+  {"@type":"WebPage","@id":`${url}#page`,"url":url,"name":title,"description":description,"inLanguage":"en","dateModified":"2026-12-10","isPartOf":{"@id":"https://chort.design/#site"},"about":{"@id":"https://chort.design/#app"},"breadcrumb":{"@id":`${url}#crumbs`}},
+  {"@type":"BreadcrumbList","@id":`${url}#crumbs`,"itemListElement":[{"@type":"ListItem","position":1,"name":"chort","item":"https://chort.design/"},{"@type":"ListItem","position":2,"name":"How chort compares","item":url}]},
+]};
+---
+<Base path="/compare" title={title} description={description} ogType="website" ogTitle="How chort compares" ogDescription="What each canvas costs, how often your agent can call it and where your files end up: chort, Paper, pen.dev and Figma MCP." imageAlt="How chort compares with Paper, pen.dev and Figma MCP" jsonld={jsonld}>
+  <div id="root"><ComparePage /></div>
+  <script is:inline>
+    // The nav turns into the deeper pill once the page scrolls under it, as on the landing.
+    (function () { var nav = document.querySelector('.nav'); function check() { nav.classList.toggle('is-scrolled', scrollY > 0); } check(); addEventListener('scroll', check, { passive: true }); })();
+  </script>
+</Base>

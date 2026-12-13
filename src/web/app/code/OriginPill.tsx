@@ -31,7 +31,7 @@ export function agentPortPrompt(file: string, item: Item, kind: Kind = 'board'):
   return [
     `Port ${kind} "${item.name}" (${item.module}) in ${file} from its Canvas seed (${origin.file}, rev ${origin.rev}).`,
     `Read ${portPath} and compare visually against ${origin.portId ? `.chort-port/${origin.portId}/screenshot.png` : 'the source canvas'}.`,
-    `${REFACTOR[kind]}, remove "seeded": true from origin in chort.json, then run \`chort code check\` and \`chort code capture\`.`,
+    `${REFACTOR[kind]}, run \`chort code origin ${item.id} --done\`, then \`chort code check --final\` and \`chort code capture ${item.id}\`.`,
   ].join('\n');
 }
 

@@ -33,6 +33,7 @@ export function attributeSource(file: string, code: string) {
     const source = file + ':' + (line + 1) + ':' + (character + 1);
     let attributes = ' data-chort-src={' + JSON.stringify(source) + '}';
     if (child && ts.isJsxText(child)) attributes += ' data-chort-literal=' + JSON.stringify(hash);
+    else attributes += ' data-chort-hash="' + hash + '"';
     if (child && ts.isJsxExpression(child)) attributes += ' data-chort-expression={' + JSON.stringify(child.getText(ast).slice(0,240)) + '}';
     output.appendLeft(node.attributes.end, attributes);
   });
@@ -95,9 +96,31 @@ export async function sourceFiles(root: string) {
   return files.sort();
 }
 
+export const tokenSources = ['tokens.css', 'src/tokens.css', 'styles/tokens.css', 'src/app/globals.css', 'app/globals.css', 'src/globals.css', 'src/index.css'];
+
+export async function tokenFile(root: string) {
+  for (const source of tokenSources) {
+    try { return { source, path: await localFile(root, source) }; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  }
+}
+
+// Bind the edit to both the stylesheet and the declaration's scope.
+const tokenHash = (source: string, css: string) => digest(source === 'tokens.css' ? css : source + '\0' + css);
 function themeDeclaration(decl: postcss.Declaration) {
   const parent = decl.parent;
-  return parent?.type === 'atrule' && parent.name === 'theme' || parent?.type === 'rule' && parent.selector === ':root';
+  let container = parent?.parent;
+  while (container?.type === 'atrule' && container.name === 'layer') container = container.parent;
+  if (container?.type !== 'root') return;
+  if (parent?.type === 'atrule' && parent.name === 'theme') return '';
+  if (parent?.type !== 'rule') return;
+  const themes = parent.selectors.map(selector => {
+    if (selector === ':root') return '';
+    if (selector === '.dark' || selector === '.light') return selector.slice(1);
+    return /^(?::root)?\[data-theme=(["']?)([\w-]+)\1\]$/.exec(selector)?.[2];
+  });
+  // Chort's shadcn export uses [data-theme="dark"], .dark for the same declaration.
+  return themes.every(theme => theme === themes[0]) ? themes[0] : undefined;
 }
 
 function tokenGroup(name: string, value: string): CodeToken['group'] {
@@ -134,34 +157,40 @@ async function tokenUses(root: string, names?: string[]) {
 }
 
 export async function readTokens(root: string) {
-  const css = await localFile(root,'tokens.css').then(path => readFile(path,'utf8')).catch(error => {
-    if (error.code === 'ENOENT') return '';
-    throw error;
-  });
-  const decls: postcss.Declaration[] = [];
+  const file = await tokenFile(root);
+  if (!file) return { hash: digest(''), tokens: [] };
+  const { source, path } = file;
+  const css = await readFile(path, 'utf8');
+  const tokens: CodeToken[] = [];
   postcss.parse(css).walkDecls(/^--[\w-]+$/, decl => {
-    if (themeDeclaration(decl)) decls.push(decl);
+    const theme = themeDeclaration(decl);
+    if (theme === undefined) return;
+    tokens.push({ name: decl.prop, value: decl.value.trim(), group: tokenGroup(decl.prop, decl.value.trim()), uses: 0, ...(theme && { theme }) });
   });
-  const uses = decls.length ? await tokenUses(root, decls.map(d => d.prop)) : new Map<string,number>();
-  const tokens: CodeToken[] = decls.map(decl => ({ name:decl.prop, value:decl.value, group:tokenGroup(decl.prop,decl.value), uses:uses.get(decl.prop) ?? 0 }));
-  return { hash:digest(css), tokens };
+  if (tokens.length) {
+    const uses = await tokenUses(root, [...new Set(tokens.map(t => t.name))]);
+    for (const t of tokens) t.uses = uses.get(t.name) ?? 0;
+  }
+  return { hash: tokenHash(source, css), tokens, ...(source !== 'tokens.css' && { source }) };
 }
 
-export async function editToken(root: string, name: string, value: string, hash?: string) {
+export async function editToken(root: string, name: string, value: string, hash?: string, theme = '') {
   if (!/^--[\w-]+$/.test(name) || !value.trim() || /[;{}\x00-\x1f]|\/\*/.test(value)) throw Error('Invalid token declaration');
-  const path = await localFile(root, 'tokens.css'), css = await readFile(path, 'utf8');
-  if (hash && digest(css) !== hash) return { conflict: true };
+  const file = await tokenFile(root);
+  if (!file) return { conflict: true };
+  const { source, path } = file, css = await readFile(path, 'utf8');
+  if (hash && tokenHash(source, css) !== hash) return { conflict: true };
   const sheet = postcss.parse(css), targets: postcss.Declaration[] = [];
   sheet.walkDecls(name, decl => {
-    if (themeDeclaration(decl)) targets.push(decl);
+    if (themeDeclaration(decl) === theme) targets.push(decl);
   });
   if (targets.length !== 1) return { conflict: true };
   // Parse the replacement by itself, including unmatched quotes and parentheses.
   postcss.parse('a{' + name + ':' + value + '}');
-  targets[0].value = value;
+  targets[0].value = targets[0].value.replace(/^(\s*)[\s\S]*?(\s*)$/, (_, before, after) => before + value + after);
   const uses = (await tokenUses(root, [name])).get(name) ?? 0;
   const updated = sheet.toString();
-  return await replaceFile(path, updated, css) ? { conflict: false, hash: digest(updated), uses } : { conflict: true };
+  return await replaceFile(path, updated, css) ? { conflict: false, hash: tokenHash(source, updated), uses } : { conflict: true };
 }
 
 const STYLE_PROPS = new Set([
@@ -281,7 +310,7 @@ export async function editStyle(root: string, source: string, options: { prop?: 
       ? styleAttr.initializer.expression : undefined;
     const hasInlineProp = !!styleObj?.properties.some(p => ts.isPropertyAssignment(p) && p.name.getText(ast).replace(/^['"]|['"]$/g, '') === jsProp);
     const projectText = async (name: string) => localFile(root, name).then(p => readFile(p, 'utf8')).catch(() => '');
-    const usesTailwind = /@import\s+["']tailwindcss["']/.test(await projectText('tokens.css'))
+    const usesTailwind = /@import\s+["']tailwindcss["']/.test(await projectText((await tokenFile(root))?.source ?? 'tokens.css'))
       || /"(?:tailwindcss|@tailwindcss\/[\w.-]+)"\s*:/.test(await projectText('package.json'));
 
     const patchClasses = (existing: string) => {

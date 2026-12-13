@@ -1,8 +1,10 @@
 import { access, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { acceptedDrift, type ReviewResult } from '../../shared/code.ts';
 import type { createAssets } from '../assets.ts';
 import type { ExportFormat } from '../export.ts';
+import type { DocCapturer } from '../handoff.ts';
 import type { createImporter } from '../import.ts';
 import type { createFiles } from '../workspace/files.ts';
 import type { createOpenDocuments } from '../workspace/open.ts';
@@ -11,7 +13,7 @@ import { isCodePath, stripDocumentSuffix } from '../../shared/document-path.ts';
 import { FALLBACK_BOARD_HEIGHT, FALLBACK_BOARD_WIDTH, placeNextBoard, type LayoutRect } from '../../shared/layout.ts';
 import { firstPage } from '../../shared/pages.ts';
 import { reviewBoard, stitchMatrix, withReviewBrowser } from '../worker/code-board.ts';
-import { diffBoardPng } from './drift.ts';
+import { comparePort, readPortReference } from './drift.ts';
 import { createRuntimes } from './runtime.ts';
 import { identity, id as boardIdSchema, localFile, readManifest, stepsSchema, viewport } from './manifest.ts';
 import { comments, privateDir, selection } from './comments.ts';
@@ -50,6 +52,7 @@ type Deps = {
   open?: () => ReturnType<typeof createOpenDocuments>;
   assets?: ReturnType<typeof createAssets>;
   exporter?: Exporter;
+  captureDoc?: DocCapturer;
   sanitize?: Sanitizer;
   fontSource?: (family: string) => Promise<string | undefined>;
   importer?: ReturnType<typeof createImporter>;
@@ -75,7 +78,7 @@ export function createCode(deps: Deps) {
   const runtime = deps.runtime ?? createRuntimes(deps.parents), checks = projectChecks(), usage = systemUsageAnalyzer();
   const runReview = deps.reviewBoard ?? reviewBoard;
   const withBrowser: typeof withReviewBrowser = deps.reviewBoard ? fn => fn(undefined as never) : withReviewBrowser;
-  const picks = new Map<string,z.infer<typeof selection> & { rect?: Rect }>();
+  const picks = new Map<string,z.infer<typeof selection> & { rect?: Rect; hash: string }>();
   const pending = new Map<string,Promise<unknown>>();
   const thumbTimers = new Map<string,ReturnType<typeof setTimeout>>();
   const thumbInFlight = new Map<string,Promise<void>>();
@@ -206,6 +209,7 @@ export function createCode(deps: Deps) {
         assets: deps.assets,
         template: deps.template,
         exporter: deps.exporter,
+        captureDoc: deps.captureDoc,
         sanitize: deps.sanitize,
         fontSource: deps.fontSource,
         emitFiles: deps.emitFiles,
@@ -319,16 +323,17 @@ export function createCode(deps: Deps) {
     }
     if (action === 'tokens') return readTokens(root);
     if (action === 'token') {
-      return edited('token', await editToken(root,str('name'),str('value'),z.string().optional().parse(a.hash)));
+      return edited('token', await editToken(root,str('name'),str('value'),z.string().optional().parse(a.hash),z.string().optional().parse(a.theme)));
     }
     if (action === 'text') {
       return edited('text', await editText(root,str('source'),str('hash'),z.string().max(16000).parse(a.text)));
     }
     if (action === 'style') {
+      if (!a.hash) return { conflict: true };
       return edited('style', await editStyle(root,str('source'),{
         prop: z.string().optional().parse(a.prop),
         value: z.string().optional().parse(a.value),
-        hash: z.string().optional().parse(a.hash),
+        hash: str('hash'),
         revert: z.string().max(4000).optional().parse(a.revert),
       }));
     }
@@ -336,15 +341,22 @@ export function createCode(deps: Deps) {
       if (a.source !== undefined) {
         const box = rect.optional().parse(a.rect);
         const pick = { ...selection.parse(a), ...(box && { rect: box }) };
-        await localFile(root,parseAnchor(pick.source).file);
-        picks.set(stamp,pick);
+        const hash = digest(await readFile(await localFile(root,parseAnchor(pick.source).file)));
+        if (a.hash !== undefined && a.hash !== hash) {
+          picks.delete(stamp);
+          return null;
+        }
+        picks.set(stamp,{ ...pick, hash });
+        deps.emitSelection?.({ file, boardId: pick.boardId, source: pick.source, ...(pick.rect && { rect: pick.rect }), fileHash: hash, at: new Date().toISOString() });
+        return picks.get(stamp);
       }
       const pick = picks.get(stamp);
       if (!pick) return null;
       try {
         const hash = digest(await readFile(await localFile(root,parseAnchor(pick.source).file)));
-        if (a.source !== undefined) deps.emitSelection?.({ file, boardId: pick.boardId, source: pick.source, ...(pick.rect && { rect: pick.rect }), fileHash: hash, at: new Date().toISOString() });
-        return { ...pick, hash };
+        if (hash === pick.hash) return pick;
+        picks.delete(stamp);
+        return null;
       }
       catch (e) {
         // The picked file was deleted or renamed: drop the stale pick instead of leaking its absolute path.
@@ -355,7 +367,8 @@ export function createCode(deps: Deps) {
     }
     if (action === 'origin') {
       if (!deps.open || !deps.assets) throw Error('Origin actions unavailable');
-      const parsed = z.object({ id: boardIdSchema, action: z.enum(['refresh', 'clear-seeded', 'unlink', 'diff']) }).parse(a);
+      const parsed = z.object({ id: boardIdSchema, action: z.enum(['refresh', 'clear-seeded', 'unlink', 'diff', 'accept-drift']), offset: z.int().nonnegative().optional(), accept: acceptedDrift.optional() }).parse(a);
+      if (parsed.action === 'accept-drift' && !parsed.accept) throw Error('Provide the comparison fingerprint and a reason.');
       return updateOrigin({
         files: deps.files,
         open: deps.open(),
@@ -363,6 +376,7 @@ export function createCode(deps: Deps) {
         assets: deps.assets,
         template: deps.template,
         exporter: deps.exporter,
+        captureDoc: deps.captureDoc,
         sanitize: deps.sanitize,
         fontSource: deps.fontSource,
         emitFiles: deps.emitFiles,
@@ -460,7 +474,11 @@ export function createCode(deps: Deps) {
       fullPage = false,
       audit = false,
     ) => {
-      const attempt = () => runReview(boardUrl(id, kind), view, steps, format, sharedBrowser, withThumb, fullPage, maxLongEdge, { ...(clip && { clip }), ...(audit && { audit }) });
+      const attempt = () => {
+        const url = boardUrl(id, kind);
+        if (audit && kind === 'element') url.searchParams.set('reference', '1');
+        return runReview(url, view, steps, format, sharedBrowser, withThumb, fullPage, audit ? undefined : maxLongEdge, { ...(!audit && clip && { clip }), ...(audit && { audit }) });
+      };
       let res: Awaited<ReturnType<typeof reviewBoard>>;
       try { res = await attempt(); }
       catch (e) {
@@ -489,16 +507,13 @@ export function createCode(deps: Deps) {
     const inspect = async (
       b: typeof manifest.boards[number],
       format?: 'png' | 'webp',
-      sharedBrowser?: Parameters<typeof reviewBoard>[4],
-      baseView = b.viewports[0],
-      audit = false,
     ) => {
-      const view = viewport.parse({ ...baseView, ...(a.width !== undefined && { width: a.width }), ...(a.height !== undefined && { height: a.height }) });
+      const view = viewport.parse({ ...b.viewports[0], ...(a.width !== undefined && { width: a.width }), ...(a.height !== undefined && { height: a.height }) });
       if (a.state && !Object.hasOwn(b.states ?? {}, str('state'))) throw unknownState('board', b.states);
       const steps = stepsSchema.parse(a.steps ?? (a.state ? b.states![str('state')] : []));
       const isDefaultView = view.width === b.viewports[0].width && view.height === b.viewports[0].height;
-      const withThumb = Boolean(format) && isDefaultView && !fullPage && steps.length === 0 && !clip && !audit;
-      return { ...await reviewWithRetry(b.id, 'board', view, steps, format, sharedBrowser, withThumb, fullPage, audit), viewport: view, steps, withThumb };
+      const withThumb = Boolean(format) && isDefaultView && !fullPage && steps.length === 0 && !clip;
+      return { ...await reviewWithRetry(b.id, 'board', view, steps, format, undefined, withThumb, fullPage), viewport: view, steps, withThumb };
     };
     const inspectSystem = async (
       item: NonNullable<NonNullable<typeof manifest.system>['elements']>[number] | NonNullable<NonNullable<typeof manifest.system>['components']>[number],
@@ -554,6 +569,10 @@ export function createCode(deps: Deps) {
       const path = await writeCacheFile(dir, `${prefix}${suffix}.${format}`, bytes!);
       return { path, rev, boardId: targetId, viewport: shotView, steps, mime: 'image/'+format, ...(fullPage && { fullPage: true }), ...(clip && { clip }), ...(a.inline === true && { data: Buffer.from(bytes!).toString('base64') }) };
     }
+    const final = z.boolean().optional().parse(a.final) ?? false;
+    const explicitSize = a.width !== undefined || a.height !== undefined;
+    const custom = explicitSize || a.state !== undefined || a.steps !== undefined;
+    if (final && custom) throw Error('Final check runs every declared state and viewport. Omit state, steps, width and height.');
     const { diagnostics, lint: rawLint, sources: allSources } = await checks(root, rev);
     const scope = manifest.linkedRoot ? await linkedScope(root, manifest) : undefined;
     const sources = scope ? new Map([...allSources].filter(([name]) => scope.has(name))) : allSources;
@@ -568,74 +587,54 @@ export function createCode(deps: Deps) {
       ...lintSystemGraph(systemUsage, seeded),
       ...lintProjectArchitecture(sources, manifest, seededModules),
     ]);
-    type Findings = Awaited<ReturnType<typeof reviewBoard>>['findings'];
-    const hasSpecificTarget = Boolean(board || systemElement || systemComponent);
-    const targets = board ? [board] : hasSpecificTarget ? [] : manifest.boards;
-    const elementTargets = systemElement ? [systemElement] : !hasSpecificTarget && !a.state && !a.steps ? (manifest.system?.elements ?? []) : [];
-    const componentTargets = systemComponent ? [systemComponent] : !hasSpecificTarget && !a.state && !a.steps ? (manifest.system?.components ?? []) : [];
-    const explicitSize = a.width !== undefined || a.height !== undefined;
-    // Each job inspects one item's views serially; up to 3 items run at once in the shared browser.
-    const sweep = async (views: { tag: string; detail: string; run: () => Promise<{ errors: string[]; findings: Findings }> }[]) => {
-      const errors: string[] = [], findings: Findings = [];
-      for (const v of views) {
+    const targets = board ? [board] : a.boardId ? [] : manifest.boards;
+    const elementTargets = systemElement ? [systemElement] : !a.boardId && !a.state && !a.steps ? (manifest.system?.elements ?? []) : [];
+    const componentTargets = systemComponent ? [systemComponent] : !a.boardId && !a.state && !a.steps ? (manifest.system?.components ?? []) : [];
+    const jobs = [
+      ...targets.map(item => ({ item, kind: 'board' as const, views: item.viewports })),
+      ...elementTargets.map(item => ({ item, kind: 'element' as const, views: [{ width: 960, height: item.height ?? 320 }] })),
+      ...componentTargets.map(item => ({ item, kind: 'component' as const, views: (item.widths ?? [1280,390]).map(width => ({ width, height: item.height ?? 320 })) })),
+    ];
+    // A quick run covers default renders. A final run replays every declared state on a fresh page at every size.
+    const results = jobs.length ? await withBrowser(browser => pool(jobs, 3, async ({ item, kind, views }) => {
+      const result: ReviewResult = { errors: [], findings: [] };
+      const { errors, findings } = result;
+      const origin = item.origin;
+      const reference = origin && !custom ? await readPortReference(dir, origin).catch(e => {
+        errors.push('Canvas reference unavailable — ' + e.message);
+      }) : undefined;
+      const sizes = explicitSize ? [viewport.parse({ ...views[0], ...(a.width !== undefined && { width: a.width }), ...(a.height !== undefined && { height: a.height }) })] : views;
+      const states = final ? [undefined, ...Object.keys(item.states ?? {})] : [a.state === undefined ? undefined : str('state')];
+      const run = async (view: typeof views[number], state: string | undefined, compare: boolean, tag: string) => {
         try {
-          const res = await v.run();
-          for (const e of res.errors) errors.push(v.tag + e);
-          for (const f of res.findings) findings.push(v.tag ? { ...f, detail: `${f.detail} ${v.detail}` } : f);
-        } catch (e) { errors.push(v.tag + (e as Error).message); }
-      }
-      return { errors, findings };
-    };
-    let boards: { boardId: string; errors: string[]; findings: Findings; portDrift?: { diffPct: number; worstRegion?: { x: number; y: number; width: number; height: number } } }[] = [];
-    const readPortRef = async (portId: string) => {
-      const path = join(dir, '.chort-port', boardIdSchema.parse(portId), 'screenshot.png');
-      return realpath(path).then(real => real === path ? readFile(path) : undefined, () => undefined);
-    };
-    let elements: { elementId: string; errors: string[]; findings: Findings }[] = [];
-    let components: { componentId: string; errors: string[]; findings: Findings }[] = [];
-    if (targets.length || elementTargets.length || componentTargets.length) await withBrowser(async browser => {
-      const jobs: (() => Promise<{ errors: string[]; findings: Findings }>)[] = [
-        ...targets.map(b => async () => {
-          const views = explicitSize ? [b.viewports[0]] : b.viewports;
-          // Seeded ports diff the clean default render against their Canvas reference in the same page pass.
-          const ref = b.origin?.seeded && b.origin.portId && !explicitSize && !a.state && !a.steps ? await readPortRef(b.origin.portId) : undefined;
-          let actual: Uint8Array | undefined;
-          const swept = await sweep(views.map((v, i) => ({
-            tag: views.length > 1 && i > 0 ? `[${v.width}x${v.height}] ` : '', detail: `(${v.width}x${v.height})`,
-            run: async () => {
-              const res = await inspect(b, ref && i === 0 ? 'png' : undefined, browser, v, Boolean(ref && i === 0));
-              if (ref && i === 0) actual = res.bytes;
-              return res;
-            },
-          })));
-          let portDrift;
-          try { if (ref && actual) portDrift = diffBoardPng(ref, actual); } catch { /* unreadable PNG: skip the drift gate */ }
-          if (portDrift) {
-            const { diffPct, worstRegion } = portDrift;
-            swept.findings.push({ rule: 'port-drift', detail: `${diffPct}% pixels differ from Canvas reference${worstRegion ? ` (region ${worstRegion.x},${worstRegion.y} ${worstRegion.width}x${worstRegion.height})` : ''}`, heuristic: diffPct < 15 });
+          if (state !== undefined && !Object.hasOwn(item.states ?? {}, state)) throw unknownState(kind, item.states);
+          const steps = stepsSchema.parse(a.steps ?? (state === undefined ? [] : item.states![state]));
+          const res = await reviewWithRetry(item.id, kind, view, steps, compare ? 'png' : undefined, browser, false, false, compare);
+          for (const e of res.errors) errors.push(tag + e);
+          for (const f of res.findings) findings.push(tag ? { ...f, detail: final || compare ? tag + f.detail : f.detail + ' (' + view.width + 'x' + view.height + ')' } : f);
+          if (compare && reference && origin) {
+            if (!res.bytes) throw Error('No render returned');
+            comparePort(result, origin, reference.bytes, res.bytes);
           }
-          return { boardId: b.id, ...swept, ...(portDrift && { portDrift: { diffPct: portDrift.diffPct, ...(portDrift.worstRegion && { worstRegion: portDrift.worstRegion }) } }) };
-        }),
-        ...elementTargets.map(el => async () => ({ elementId: el.id, ...await sweep([{
-          tag: '', detail: '', run: () => inspectSystem(el, 'element', { width: 960, height: el.height ?? 320 }, undefined, browser),
-        }]) })),
-        ...componentTargets.map(cmp => async () => {
-          const widths = explicitSize ? [cmp.widths?.[0] ?? 1280] : (cmp.widths ?? [1280, 390]);
-          return { componentId: cmp.id, ...await sweep(widths.map(w => ({
-            tag: widths.length > 1 ? `[${w}px] ` : '', detail: `(${w}px)`,
-            run: () => inspectSystem(cmp, 'component', { width: w, height: cmp.height ?? 320 }, undefined, browser),
-          }))) };
-        }),
-      ];
-      const results = await pool(jobs, 3, job => job());
-      boards = results.slice(0, targets.length) as typeof boards;
-      elements = results.slice(targets.length, targets.length + elementTargets.length) as typeof elements;
-      components = results.slice(targets.length + elementTargets.length) as typeof components;
-    });
-    const ok = !diagnostics && !lint.length
-      && boards.every(b => !b.errors.length && b.findings.every(f => f.heuristic))
-      && elements.every(e => !e.errors.length && e.findings.every(f => f.heuristic))
-      && components.every(c => !c.errors.length && c.findings.every(f => f.heuristic));
+        } catch (e) { errors.push(tag + (compare ? 'Canvas reference comparison failed — ' : '') + (e as Error).message); }
+      };
+      let compared = false;
+      for (const state of states) for (const view of sizes) {
+        const compare = !!reference && !compared && state === undefined && reference.width === view.width && reference.height === view.height;
+        const tag = final || sizes.length > 1 && view !== sizes[0] ? `[${state ? state + ' ' : ''}${view.width}x${view.height}] ` : '';
+        await run(view, state, compare, tag);
+        if (compare) compared = true;
+      }
+      if (reference && !compared) await run({ width: reference.width, height: reference.height }, undefined, true, '[Canvas size] ');
+      return result;
+    })) : [];
+    const boards = targets.map((item,i) => ({ boardId: item.id, ...results[i] }));
+    const elements = elementTargets.map((item,i) => ({ elementId: item.id, ...results[targets.length + i] }));
+    const components = componentTargets.map((item,i) => ({ componentId: item.id, ...results[targets.length + elementTargets.length + i] }));
+    if (await projectRevision(root) !== rev || (manifest.linkedRoot && JSON.stringify(await readManifest(docPath)) !== JSON.stringify(manifest))) {
+      throw Error('Project changed during the check. Run it again against the current revision.');
+    }
+    const ok = !diagnostics && !lint.length && results.every(r => !r.errors.length && r.findings.every(f => f.heuristic));
     const coverage = systemUsage
       ? {
           unregisteredRepeats: systemUsage.unregisteredRepeats,
@@ -645,7 +644,7 @@ export function createCode(deps: Deps) {
         }
       : undefined;
     return {
-      ok, rev, diagnostics, lint, boards,
+      ok, rev, scope: final ? 'final' : custom ? 'custom' : 'quick', diagnostics, lint, boards,
       ...(elements.length ? { elements } : {}),
       ...(components.length ? { components } : {}),
       ...(coverage ? { coverage } : {}),

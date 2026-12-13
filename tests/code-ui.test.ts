@@ -22,6 +22,7 @@ import {
 import { snapMove } from '../src/web/app/editor/logic.ts';
 import { buildOutlineTree } from '../src/web/app/code/OutlineTree.tsx';
 // store.ts builds the off-DOM canvas at import; the cards only need openTab.
+vi.mock('../src/web/app/editor/right/styles/ColourPicker.tsx', () => ({ ColourPicker: () => null }));
 vi.mock('../src/web/app/store.ts', () => ({ openTab: () => {} }));
 import { agentPortPrompt } from '../src/web/app/code/OriginPill.tsx';
 import { SystemComponentCard } from '../src/web/app/code/SystemComponentCard.tsx';
@@ -247,4 +248,21 @@ it('shows the Canvas origin pill on seeded system element and component cards', 
   for (const html of [element, component]) expect(html).toMatch(/class="[^"]*code-origin-pill[^"]*is-seeded[^"]*"[^>]*>.*<span>Seed<\/span>/);
   expect(renderToStaticMarkup(createElement(SystemElementCard, { ...shared, element: { id: 'plain', name: 'Plain', module: 'ui/plain.tsx', export: 'Plain' }, activeState: 'rest', onCardState: noop }))).not.toContain('code-origin-pill');
   expect(agentPortPrompt('App.chort-code', { id: 'cta', name: 'CTA', module: 'ui/cta.tsx', origin }, 'element')).toMatch(/^Port element "CTA" \(ui\/cta\.tsx\)[\s\S]*clean ui\/ primitive/);
+});
+
+it('labels sample foundations and identifies the linked sheet without mixing themes', async () => {
+  const { FoundationsBand } = await import('../src/web/app/code/FoundationsBand.tsx');
+  const theme = { source: 'src/globals.css', tokens: [
+    {group:'Colors',name:'--color-ink',value:'#123'},
+    {group:'Colors',name:'--color-ink',value:'#fff',theme:'dark'},
+  ] };
+  const html = renderToStaticMarkup(createElement(FoundationsBand, { state: { theme } as never, open:true, onToggle:()=>{}, speed:1, reducedMotion:false }));
+  expect(html).toContain('src/globals.css');
+  expect(html).toContain('#123');
+  expect(html).not.toContain('#fff');
+  expect(html).toContain('Sample type');
+  expect(html).not.toContain('NaN%');
+  expect(html).toContain('width:100%');
+  expect(html).toContain('Sample values');
+  expect(html).toContain('Sample motion');
 });

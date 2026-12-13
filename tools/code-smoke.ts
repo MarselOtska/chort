@@ -55,6 +55,8 @@ try {
     await frame.click('h1');
     assert((await stored).ok());
     const selection = await post('selection',{file});
+    assert(selection.rect.width > 0 && selection.rect.height > 0);
+    assert.equal(selection.hash, await frame.$eval('h1',e=>e.getAttribute('data-chort-hash')));
     assert.match(selection.source,/boards\/welcome.board.tsx/);
     await cmd({ type: 'state', state: 'active' });
     await frame.waitForSelector('h1[data-chort-state=active]');
@@ -124,6 +126,9 @@ try {
   assert.equal(thumbBuf.toString('ascii',12,16) === 'VP8 ' ? (thumbBuf.readUInt16LE(26) & 0x3fff) : thumbBuf.readUInt16LE(24) + 1, 960);
   assert.deepEqual(hover.steps,[{hover:'button'}]);
   assert.equal((await cli('check','welcome',...args)).ok,true);
+  const complete = await cli('check','welcome','--final',...args);
+  assert.equal(complete.scope,'final');
+  assert.equal(complete.ok,true);
   const result = await fetch(base+'/mcp?profile=code',{method:'POST',headers:{accept:'application/json, text/event-stream','content-type':'application/json','MCP-Protocol-Version':'2025-11-25'},
     body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'get_screenshot',arguments:{file,boardId:'welcome',format:'png'}}})});
   const raw = await result.text();
@@ -145,10 +150,20 @@ try {
   }
   await cp(join(dir,'tsconfig.json'),join(checkout,'tsconfig.json'));
   await writeFile(join(checkout,'package.json'),'{"private":true,"type":"module"}');
+  await writeFile(join(checkout,'src/globals.css'),':root { --ink: #123; } h1 { color:var(--ink) }');
   await writeFile(join(checkout,'src/Account.tsx'),'export function Account(){return <h1>Project account</h1>}');
   await writeFile(join(checkout,'boards/welcome.board.tsx'),"export { Account as Welcome } from '../src/Account'");
   await cli('link',checkout,'--file',second);
   assert.equal((await cli('check','welcome','--file',second)).ok,true);
+  assert.equal((await post('tokens',{file:second})).source,'src/globals.css');
+  // The same manifest against this checkout has no button for the declared hover state.
+  await assert.rejects(cli('check','welcome','--final','--file',second), (failure: { stdout: string }) => {
+    const report = JSON.parse(failure.stdout);
+    assert.equal(report.scope,'final');
+    assert.equal(report.ok,false);
+    assert.deepEqual(report.boards[0].errors.map((error: string) => error.split(']')[0]), ['[hover 960x640','[hover 390x640']);
+    return true;
+  });
   await app.close(); closed = true;
   await assert.rejects(fetch(base+'/health'));
   await run('npm',['run','build'],{cwd:dir,env});

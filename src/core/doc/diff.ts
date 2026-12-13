@@ -10,6 +10,7 @@ export type DocDiff = {
   removed: NodeRef[];
   changed: NodeChange[];
   tokens: { added: string[]; updated: string[]; removed: string[] };
+  themes: { added: string[]; updated: string[]; removed: string[] };
   pages: { added: string[]; updated: string[]; removed: string[] };
   briefChanged: boolean;
 };
@@ -59,6 +60,7 @@ function diffNodeFields(before: Node, after: Node): string[] {
   }
   if (!sameJson(before.off ?? [], after.off ?? [])) fields.push('off');
   if (before.note !== after.note) fields.push('note');
+  if (before.theme !== after.theme) fields.push('theme');
   if (Boolean(before.locked) !== Boolean(after.locked)) fields.push('locked');
   if (before.component !== after.component || before.source !== after.source || !sameJson(before.over ?? [], after.over ?? [])) fields.push('component');
   if (before.state !== after.state || !sameJson(before.states ?? {}, after.states ?? {})) fields.push('state');
@@ -99,6 +101,13 @@ export function summarizeDocDiff(before: Doc, after: Doc): DocDiff {
     if (!own(after.tokens, name)) tokens.removed.push(name);
   }
 
+  const oldThemes = before.themes ?? {}, newThemes = after.themes ?? {};
+  const themes = {
+    added: Object.keys(newThemes).filter(name => !own(oldThemes, name)).sort(),
+    updated: Object.keys(newThemes).filter(name => own(oldThemes, name) && !sameJson(oldThemes[name], newThemes[name])).sort(),
+    removed: Object.keys(oldThemes).filter(name => !own(newThemes, name)).sort(),
+  };
+
   const pages = { added: [] as string[], updated: [] as string[], removed: [] as string[] };
   for (const id of Object.keys(after.pages).sort()) {
     const page = after.pages[id];
@@ -130,6 +139,9 @@ export function summarizeDocDiff(before: Doc, after: Doc): DocDiff {
   if (pages.updated.length) parts.push(`${pages.updated.length} page${pages.updated.length === 1 ? '' : 's'} updated (${listNames(pages.updated)})`);
   if (pages.removed.length) parts.push(`${pages.removed.length} page${pages.removed.length === 1 ? '' : 's'} removed (${listNames(pages.removed)})`);
 
+  for (const [action, names] of Object.entries(themes)) {
+    if (names.length) parts.push(`${names.length} theme${names.length === 1 ? '' : 's'} ${action} (${listNames(names)})`);
+  }
   if (briefChanged) parts.push('brief updated');
 
   return {
@@ -138,6 +150,7 @@ export function summarizeDocDiff(before: Doc, after: Doc): DocDiff {
     removed,
     changed,
     tokens,
+    themes,
     pages,
     briefChanged,
   };

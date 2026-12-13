@@ -59,13 +59,14 @@ export function CheckTab({
   const violations = state.report?.coverage?.layerViolations ?? usage?.layerViolations ?? [];
   const orphans = state.report?.coverage?.orphanModules ?? usage?.orphanModules ?? [];
   const coverageTotal = repeats.length + unused.length + violations.length + orphans.length;
-  const componentsReport = state.report?.components ?? [];
-  const componentsPassed = componentsReport.filter((c) => !c.errors.length && c.findings.every((f) => f.heuristic)).length;
+  const report = state.report;
+  const renders = report ? [...report.boards, ...report.elements ?? [], ...report.components ?? []] : [];
+  const passed = renders.filter((c) => !c.errors.length && c.findings.every((f) => f.heuristic)).length;
   const [copiedFix, copyFix] = useCopy();
 
   const buildFixPrompt = () => {
     const file = state.project?.file ?? 'this Code project';
-    const lines = [`Fix all Code Mode system/lint issues in ${file} bottom-up (Foundations -> ui/ -> components/ -> boards/) until \`chort code check\` returns ok: true:`];
+    const lines = [`Fix Code Mode issues in ${file} bottom-up (Foundations -> ui/ -> components/ -> boards/) and verify with \`chort code check --final\`.`];
     if (state.report?.diagnostics) lines.push('', 'TypeScript errors:', state.report.diagnostics.trim());
     if (state.report?.lint.length) {
       lines.push('', 'Lint & architecture issues:');
@@ -77,6 +78,11 @@ export function CheckTab({
       for (const id of unused) lines.push(`- chort.json [unused-system-item] "${id}"`);
       for (const f of orphans) lines.push(`- ${f} [orphan-module]`);
     }
+    for (const item of renders) {
+      const id = 'boardId' in item ? item.boardId : 'elementId' in item ? item.elementId : item.componentId;
+      for (const error of item.errors) lines.push(`- ${id} ${error}`);
+      for (const f of item.findings) if (!f.heuristic) lines.push(`- ${id} [${f.rule}] ${f.detail}`);
+    }
     return lines.join('\n');
   };
 
@@ -85,8 +91,9 @@ export function CheckTab({
       <Section title="System health">
         <div className="code-health-head">
           <Button icon={state.report ? RotateCcw : SearchCheck} disabled={!state.project?.trusted || state.checking} onClick={() => void state.check()}>
-            {state.checking ? 'Checking…' : state.report ? 'Re-run check' : 'Run check'}
+            {state.checking ? 'Checking…' : 'Quick check'}
           </Button>
+          <Button disabled={!state.project?.trusted || state.checking} onClick={() => void state.check(true)}>Final check</Button>
           {((state.report && !state.report.ok) || coverageTotal > 0) && (
             <Button icon={copiedFix ? Check : Copy} onClick={() => copyFix(buildFixPrompt())}>
               {copiedFix ? 'Copied' : 'Fix prompt'}
@@ -95,6 +102,7 @@ export function CheckTab({
         </div>
         {state.report && (
           <div className="code-health-list">
+            <p className="code-muted">{state.report.scope === 'final' ? 'Final · Default and declared states at each size' : 'Quick · Default state at each size'}</p>
             <div className="code-health-row">
               <span>Typecheck</span>
               <span className={`code-health-status${state.report.diagnostics ? ' is-fail' : ' is-pass'}`}>
@@ -109,15 +117,15 @@ export function CheckTab({
                 {state.report.lint.length ? `${state.report.lint.length} issues` : '0 issues'}
               </span>
             </div>
-            {componentsReport.length > 0 && (
+            {renders.length > 0 && (
               <div className="code-health-row">
                 <span className="code-health-label">
                   <Smartphone size={12} strokeWidth={1.5} aria-hidden />
-                  Responsive check
+                  Render checks
                 </span>
-                <span className={`code-health-status${componentsPassed === componentsReport.length ? ' is-pass' : ' is-fail'} mono`}>
+                <span className={`code-health-status${passed === renders.length ? ' is-pass' : ' is-fail'} mono`}>
                   <i aria-hidden />
-                  {componentsPassed} / {componentsReport.length}
+                  {passed} / {renders.length}
                 </span>
               </div>
             )}
@@ -208,30 +216,21 @@ export function CheckTab({
                 </small>
               </p>
             ))}
-            {state.report.boards.map((b) => (
-              <div key={b.boardId}>
-                <h3>{b.boardId}</h3>
-                {b.errors.map((e, i) => <pre key={i}>{e}</pre>)}
-                {b.findings.map((f, i) => <p key={i}>{f.rule}<small>{f.detail}</small></p>)}
-                {!b.errors.length && !b.findings.length && <p className="code-muted">Clear</p>}
-              </div>
-            ))}
-            {(state.report.elements ?? []).map((e) => (
-              <div key={e.elementId}>
-                <h3>{e.elementId}</h3>
-                {e.errors.map((err, i) => <pre key={i}>{err}</pre>)}
-                {e.findings.map((f, i) => <p key={i}>{f.rule}<small>{f.detail}</small></p>)}
-                {!e.errors.length && !e.findings.length && <p className="code-muted">Clear</p>}
-              </div>
-            ))}
-            {componentsReport.map((c) => (
-              <div key={c.componentId}>
-                <h3>{c.componentId}</h3>
-                {c.errors.map((err, i) => <pre key={i}>{err}</pre>)}
-                {c.findings.map((f, i) => <p key={i}>{f.rule}<small>{f.detail}</small></p>)}
-                {!c.errors.length && !c.findings.length && <p className="code-muted">Clear</p>}
-              </div>
-            ))}
+            {renders.map((item) => {
+              const kind = 'boardId' in item ? 'b' : 'elementId' in item ? 'e' : 'c';
+              const id = 'boardId' in item ? item.boardId : 'elementId' in item ? item.elementId : item.componentId;
+              return (
+                <div key={`${kind}:${id}`}>
+                  <h3>{id}</h3>
+                  {item.errors.map((error, i) => <pre key={i}>{error}</pre>)}
+                  {item.findings.map((f, i) => <p key={i}>{f.rule}<small>{f.detail}</small></p>)}
+                  {item.portDrift && !item.portDrift.accepted && item.portDrift.diffPct > 0 && (
+                    <p>Comparison fingerprint <CopySourceBtn text={item.portDrift.fingerprint} /></p>
+                  )}
+                  {!item.errors.length && !item.findings.length && <p className="code-muted">Clear</p>}
+                </div>
+              );
+            })}
           </div>
         </Section>
       )}

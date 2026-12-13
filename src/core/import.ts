@@ -15,7 +15,7 @@ type Assets = ReturnType<typeof createAssets>;
 type Options = { normalize: (html: string, target: NormalizeTarget) => Promise<Normalized>; assets: Assets; fileDir: string; signal?: AbortSignal; lenient?: boolean; localOrigin?: string };
 
 // HTML to insertable nodes: the worker's sanitising normalizer, clones copied from the doc, images ingested as assets.
-// Lenient (pasted or snapshotted pages): an image that cannot be fetched is dropped with a warning instead of failing the import.
+// Lenient (pasted or snapshotted pages): keep explicitly sized boxes when the media cannot be fetched.
 const URL_STYLE_PROPS = new Set(['background-image', 'background', 'mask-image', 'mask']);
 
 export async function importHtml(doc: Doc, html: string, target: NormalizeTarget, options: Options): Promise<Normalized> {
@@ -55,6 +55,11 @@ export async function importHtml(doc: Doc, html: string, target: NormalizeTarget
       } else if (next.src) next.src = (await options.assets.ingest(next.src, options.fileDir, options.signal, options.localOrigin)).url;
     } catch (error) {
       if (!options.lenient || options.signal?.aborted) throw error;
+      if (next.styles.some(([key]) => key === 'width' || key === 'height')) {
+        warnings.push(`${next.type} unavailable: ${next.name} (${(error as Error).message})`);
+        delete next.src;
+        return next;
+      }
       warnings.push(`image dropped: ${(next.src ?? '').slice(0, 80)} (${(error as Error).message})`);
       return null;
     }

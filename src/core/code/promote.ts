@@ -5,7 +5,7 @@ import type { createFiles } from '../workspace/files.ts';
 import type { createOpenDocuments } from '../workspace/open.ts';
 import type { createWorkspaceState } from '../workspace/state.ts';
 import type { ExportFormat } from '../export.ts';
-import { buildByParent, handoffAssetReader, inspectBoard, slug } from '../handoff.ts';
+import { buildByParent, captureReference, formatTokensCss, handoffAssetReader, inspectBoard, slug, type DocCapturer } from '../handoff.ts';
 import { manifestSchema } from '../../shared/code.ts';
 import { stripDocumentSuffix } from '../../shared/document-path.ts';
 import { getJsx } from '../../shared/jsx.ts';
@@ -28,6 +28,7 @@ export type PromoteDeps = {
   assets: ReturnType<typeof createAssets>;
   template: string;
   exporter?: Exporter;
+  captureDoc?: DocCapturer;
   sanitize?: Sanitizer;
   fontSource?: FontLookup;
   emitFiles?: () => void;
@@ -61,7 +62,7 @@ function toExportName(raw: string, fallback = 'Board'): string {
 
 function clampViewport(width: number | undefined, height: number | undefined): { width: number; height: number } {
   const w = Math.round(Math.min(3840, Math.max(320, width ?? 1280)));
-  const h = Math.round(Math.min(8000, Math.max(240, height ?? 800)));
+  const h = Math.round(Math.min(8000, Math.max(1, height ?? 800)));
   return { width: w, height: h };
 }
 
@@ -163,6 +164,8 @@ function buildPortMarkdown(opts: {
   components: { name: string; count: number }[];
   fonts: { family: string; weights: string[]; styles: string[]; source?: string }[];
   assets: { path: string }[];
+  screenshot: boolean;
+  tokens: boolean;
   warnings: string[];
 }): string {
   const size = opts.width && opts.height ? `${Math.round(opts.width)} × ${Math.round(opts.height)} px` : 'auto';
@@ -177,10 +180,11 @@ function buildPortMarkdown(opts: {
     `Promoted from \`${opts.sourceFile}\` (node \`${opts.nodeId}\`, rev ${opts.rev}, ${size}) as **${opts.mode}**${opts.module ? ` → \`${opts.module}\`` : ''}.`,
     '',
     '## Files in this port packet',
-    '- `screenshot.png`: exact 1x render from the source Canvas artboard.',
+    ...(opts.screenshot ? ['- `screenshot.png`: exact 1x render from the source Canvas artboard.'] : []),
     '- `board.jsx`: source Tailwind JSX tree with component and layer comments.',
     '- `manifest.json`: structured node tree, component links, notes, fonts and assets.',
-    ...(opts.assets.length ? ['- Assets copied to `public/assets/` (referenced as `/assets/<hash>.<ext>`).'] : []),
+    ...(opts.tokens ? ['- `tokens.incoming.css`: Canvas tokens and themes for this revision.'] : []),
+    ...(opts.assets.length ? ['- `assets/`: files used by this revision.'] : []),
     ...(opts.brief ? ['', '## Design brief', opts.brief] : []),
     '',
     '## Designer notes',
@@ -192,7 +196,10 @@ function buildPortMarkdown(opts: {
     '1. Extract repeated atomic controls into `ui/` (`system.elements`) with hover/active/focus-visible/disabled states.',
     '2. Extract shared multi-element assemblies into `components/` (`system.components`) with desktop + mobile widths.',
     '3. Replace raw arbitrary classes/inline styles in the seed with semantic `tokens.css` utilities, responsive layout, and `motion.ts`.',
-    `4. Remove \`"seeded": true\` from this entry's \`origin\` in \`chort.json\` (or run \`chort code origin ${opts.portId} --done\`), then run \`chort code check\` and compare against \`.chort-port/${opts.portId}/screenshot.png\`.`,
+    ...(opts.mode === 'pin' ? [] : [
+      `4. Run \`chort code origin ${opts.portId} --done\`, then \`chort code check --final\` to compare the implementation with the reference.`,
+      `5. Record intentional differences with \`chort code origin ${opts.portId} --accept-drift FINGERPRINT --note REASON\`.`,
+    ]),
     ...(opts.warnings.length ? ['', '## Warnings', ...opts.warnings.map(w => `- ${w}`)] : []),
     '',
   ].join('\n');
@@ -253,7 +260,7 @@ async function mergeTokens(root: string, doc: Doc, fontImports: string[], isNew:
       return !defined.has(name) && !defined.has(tw);
     });
     if (missingEntries.length) {
-      const missingFormatted = formatTailwindTokensCss(missingEntries, doc.tokenMeta, entries, undefined).css;
+      const missingFormatted = formatTailwindTokensCss(missingEntries, doc.tokenMeta, entries, doc.themes).css;
       next = `${next.trimEnd()}\n\n/* Promoted from Canvas */\n${missingFormatted}\n`;
       added = missingEntries.length;
     }
@@ -268,22 +275,58 @@ async function mergeTokens(root: string, doc: Doc, fontImports: string[], isNew:
 
 export type PortEdit = { nodeId: string; name: string; prop: string; from: string; to: string };
 
-const JSON_STRING = '"(?:[^"\\\\]|\\\\.)*"';
-const NODE_ATTR = /data-node-id="([^"]+)"/;
-const NAME_ATTR = new RegExp(`data-name=(${JSON_STRING})`);
-const STYLE_ATTR = /style=\{(\{.*?\})\}(?=[\s>/])/;
-const TEXT_CHILD = new RegExp(`>\\{(${JSON_STRING})\\}</`);
+function readJsonAt(text: string, start: number): { value: unknown; end: number } | undefined {
+  const ch = text[start];
+  if (ch !== '"' && ch !== '{') return undefined;
+  let depth = 0, inString = false, escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (c === '\\') escaped = true;
+      else if (c === '"') {
+        inString = false;
+        if (ch === '"') return { value: JSON.parse(text.slice(start, i + 1)), end: i + 1 };
+      }
+    } else if (c === '"') inString = true;
+    else if (c === '{') depth++;
+    else if (c === '}' && --depth === 0) return { value: JSON.parse(text.slice(start, i + 1)), end: i + 1 };
+  }
+  return undefined;
+}
 
 function parsePortJsx(jsx: string) {
-  const nodes = new Map<string, { name: string; style: Record<string, string>; text?: string }>();
+  const nodes = new Map<string, { name: string; style: Record<string, string>; layer?: Record<string, string>; text?: string }>();
   for (const line of jsx.split('\n')) {
-    const nodeId = NODE_ATTR.exec(line)?.[1];
-    if (!nodeId) continue;
-    const read = <T>(match: RegExpExecArray | null, fallback: T): T => { try { return match ? JSON.parse(match[1]) : fallback; } catch { return fallback; } };
-    const style = read<Record<string, unknown>>(STYLE_ATTR.exec(line), {});
-    const text = read<string | undefined>(TEXT_CHILD.exec(line), undefined);
+    const idStart = line.indexOf('data-node-id=');
+    if (idStart < 0) continue;
+    let at = idStart + 'data-node-id='.length;
+    const read = <T>(prefix: string): T | undefined => {
+      if (!line.startsWith(prefix, at)) return undefined;
+      try {
+        const parsed = readJsonAt(line, at + prefix.length);
+        if (!parsed) return undefined;
+        at = parsed.end;
+        return parsed.value as T;
+      } catch { return undefined; }
+    };
+    const nodeId = read<string>('');
+    if (typeof nodeId !== 'string' || !nodeId) continue;
+    let layer: Record<string, string> | undefined;
+    if (line.startsWith(' data-layer={', at)) {
+      layer = read<Record<string, string>>(' data-layer={');
+      if (line[at] === '}') at++;
+    }
+    const name = read<string>(' data-name=') ?? nodeId;
+    let style: Record<string, unknown> = {};
+    if (line.startsWith(' style={', at)) {
+      style = read<Record<string, unknown>>(' style={') ?? {};
+      if (line[at] === '}') at++;
+    }
+    const text = line.startsWith('>{', at) ? read<string>('>{') : undefined;
     nodes.set(nodeId, {
-      name: read(NAME_ATTR.exec(line), nodeId),
+      name,
+      layer,
       style: Object.fromEntries(Object.entries(style).map(([key, value]) => [key, String(value)])),
       ...(text !== undefined ? { text } : {}),
     });
@@ -291,21 +334,34 @@ function parsePortJsx(jsx: string) {
   return nodes;
 }
 
-/** Text and style changes between two Canvas port snapshots: text first, then changed, added and removed properties, capped at 25. */
 export function diffPortJsx(oldJsx: string, newJsx: string): PortEdit[] {
   const before = parsePortJsx(oldJsx);
+  const after = parsePortJsx(newJsx);
   const changes: (PortEdit & { rank: number })[] = [];
-  // shortcut: layers added or removed on the Canvas are not reported, only edits to layers both snapshots share; report them if agents miss new layers.
-  for (const [nodeId, next] of parsePortJsx(newJsx)) {
+  for (const [nodeId, next] of after) {
     const prev = before.get(nodeId);
-    if (!prev) continue;
+    if (!prev) {
+      changes.push({ rank: 4, nodeId, name: next.name, prop: 'layer', from: '', to: `${next.name} (${nodeId})` });
+      continue;
+    }
+    if (prev.name !== next.name) changes.push({ rank: 4, nodeId, name: next.name, prop: 'name', from: prev.name, to: next.name });
+    // Legacy packets have no structural or theme baseline.
+    if (prev.layer && next.layer) {
+      for (const prop of new Set([...Object.keys(prev.layer), ...Object.keys(next.layer)])) {
+        const from = prev.layer[prop] ?? '', to = next.layer[prop] ?? '';
+        if (from !== to) changes.push({ rank: 4, nodeId, name: next.name, prop, from, to });
+      }
+    }
     if ((prev.text ?? '') !== (next.text ?? '')) changes.push({ rank: 0, nodeId, name: next.name, prop: 'text', from: prev.text ?? '', to: next.text ?? '' });
     for (const prop of new Set([...Object.keys(prev.style), ...Object.keys(next.style)])) {
       const from = prev.style[prop] ?? '', to = next.style[prop] ?? '';
       if (from !== to) changes.push({ rank: from && to ? 1 : to ? 2 : 3, nodeId, name: next.name, prop, from, to });
     }
   }
-  return changes.sort((a, b) => a.rank - b.rank).slice(0, 25).map(({ rank: _rank, ...change }) => change);
+  for (const [nodeId, prev] of before) {
+    if (!after.has(nodeId)) changes.push({ rank: 4, nodeId, name: prev.name, prop: 'layer', from: `${prev.name} (${nodeId})`, to: '' });
+  }
+  return changes.sort((a, b) => a.rank - b.rank).map(({ rank: _rank, ...change }) => change);
 }
 
 // One flat element per layer so `chort code origin --diff` can key on node ids (board.jsx is Tailwind without them).
@@ -323,7 +379,17 @@ async function sourceSnapshot(deps: PromoteDeps, sourceFile: string, doc: Doc, b
     : {};
   const snapshot = subtree.map(item => {
     const text = item.type === 'text' && sanitized[item.id]?.text !== undefined ? `>{${JSON.stringify(sanitized[item.id].text)}}</div>` : ' />';
-    return `<div data-node-id=${JSON.stringify(item.id)} data-name=${JSON.stringify(item.name)} style={${JSON.stringify(Object.fromEntries(item.styles))}}${text}`;
+    const { type, parent, order, theme, source, state, src, tag, note } = item;
+    const layer: Record<string, string | undefined> = { type, parent, order, theme, source, state, src, tag, note };
+    if (item.component) layer.component = 'true';
+    if (item === node) {
+      for (let at = doc.nodes[parent]; at && !layer.theme; at = doc.nodes[at.parent]) layer.theme = at.theme;
+      for (const [key, value] of Object.entries(doc.tokens)) layer[`token ${key}`] = value;
+      for (const [name, overrides] of Object.entries(doc.themes ?? {})) {
+        for (const [key, value] of Object.entries(overrides)) layer[`theme ${name} ${key}`] = value;
+      }
+    }
+    return `<div data-node-id=${JSON.stringify(item.id)} data-layer={${JSON.stringify(layer)}} data-name=${JSON.stringify(item.name)} style={${JSON.stringify(Object.fromEntries(item.styles))}}${text}`;
   }).join('\n');
   return { node, sanitized, snapshot };
 }
@@ -331,17 +397,13 @@ async function sourceSnapshot(deps: PromoteDeps, sourceFile: string, doc: Doc, b
 async function inspectSourceNode(deps: PromoteDeps, sourceFile: string, doc: Doc, byParent: Map<string, Node[]>, nodeId: string) {
   const { node, sanitized, snapshot } = await sourceSnapshot(deps, sourceFile, doc, byParent, nodeId);
   const jsx = getJsx(doc, nodeId, sanitized, { includeNodeIds: false, includeTokens: false, includeRootPositioning: false, format: 'tailwind', pretty: true });
-  let screenshot: Uint8Array | string = 'capture unavailable';
-  if (deps.exporter) {
-    try { screenshot = (await deps.exporter.render(sourceFile, nodeId, 'png', 1)).bytes; }
-    catch (err) { screenshot = `capture failed (${(err as Error).message})`; }
-  }
+  const { screenshot, measured } = await captureReference(deps, sourceFile, doc, nodeId, () => deps.open.current(sourceFile));
   const sourceDir = deps.files.path(sourceFile);
   const inspected = await inspectBoard(
     doc,
     byParent,
     nodeId,
-    undefined,
+    measured,
     screenshot,
     handoffAssetReader(deps.assets, sourceDir),
     deps.fontSource,
@@ -362,12 +424,12 @@ async function writePortPacket(
     screenshot: Uint8Array | string;
     inspected: Awaited<ReturnType<typeof inspectBoard>>;
     doc: Doc;
+    entryId?: string;
     incomingTokensCss?: string;
   },
 ) {
   const portRoot = await privateDir(bundleDir, '.chort-port');
   const dir = join(portRoot, boardIdSchema.parse(portId));
-  await mkdir(dir, { recursive: true });
   const { root, page, width, height, notes, nodes, fonts, assets, warnings } = data.inspected;
   const systemPage = Object.values(data.doc.pages).find(item => item.id !== page?.id && item.name.trim().toLowerCase() === 'system' && item.note);
 
@@ -377,11 +439,6 @@ async function writePortPacket(
   }
   const components = [...compCounts.entries()].map(([name, count]) => ({ name, count }));
 
-  if (typeof data.screenshot !== 'string') {
-    await writeSafeFile(bundleDir, `.chort-port/${portId}/screenshot.png`, data.screenshot);
-  }
-  await writeSafeFile(bundleDir, `.chort-port/${portId}/board.jsx`, `${data.jsx}\n`);
-  await writeSafeFile(bundleDir, `.chort-port/${portId}/nodes.jsx`, `${data.snapshot}\n`);
   const portManifest = {
     schema: 1,
     sourceFile: data.sourceFile,
@@ -392,13 +449,18 @@ async function writePortPacket(
     ...(data.module ? { module: data.module } : {}),
     exportedAt: new Date().toISOString(),
     size: width && height ? { width, height } : undefined,
+    brief: data.doc.brief?.trim(),
+    systemNote: systemPage?.note,
+    pageNote: page?.note,
+    nodes,
+    tokens: data.doc.tokens,
+    themes: data.doc.themes,
     notes,
     components,
     fonts: [...fonts.values()],
     assets,
     warnings,
   };
-  await writeSafeFile(bundleDir, `.chort-port/${portId}/manifest.json`, `${JSON.stringify(portManifest, null, 2)}\n`);
   const md = buildPortMarkdown({
     sourceFile: data.sourceFile,
     nodeId: root.id,
@@ -406,7 +468,7 @@ async function writePortPacket(
     rev: data.rev,
     mode: data.mode,
     module: data.module,
-    portId,
+    portId: data.entryId ?? portId,
     width,
     height,
     brief: data.doc.brief?.trim(),
@@ -416,11 +478,24 @@ async function writePortPacket(
     components,
     fonts: [...fonts.values()],
     assets,
+    screenshot: typeof data.screenshot !== 'string',
+    tokens: !!data.incomingTokensCss,
     warnings,
   });
-  await writeSafeFile(bundleDir, `.chort-port/${portId}/PORT.md`, md);
-  if (data.incomingTokensCss) {
-    await writeSafeFile(bundleDir, `.chort-port/${portId}/tokens.incoming.css`, data.incomingTokensCss);
+  // A new directory stays unreferenced until the manifest swap succeeds.
+  await mkdir(dir);
+  try {
+    if (typeof data.screenshot !== 'string') await writeSafeFile(dir, 'screenshot.png', data.screenshot);
+    await writeSafeFile(dir, 'board.jsx', `${data.jsx}\n`, true);
+    await writeSafeFile(dir, 'nodes.jsx', `${data.snapshot}\n`, true);
+    await writeSafeFile(dir, 'manifest.json', `${JSON.stringify(portManifest, null, 2)}\n`, true);
+    await writeSafeFile(dir, 'PORT.md', md, true);
+    if (data.incomingTokensCss) await writeSafeFile(dir, 'tokens.incoming.css', data.incomingTokensCss, true);
+    for (const [path, bytes] of data.inspected.assetBytes) await writeSafeFile(dir, path, bytes);
+    return dir;
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true });
+    throw error;
   }
 }
 
@@ -532,9 +607,7 @@ export async function promoteToCode(
           ? `components/${itemId}.tsx`
           : `boards/${itemId}.board.tsx`);
     // Linked repos own their tokens: never touch repo tokens.css, leave incoming tokens in the port packet.
-    const incomingTokens = Object.keys(doc.tokens).length
-      ? `${formatTailwindTokensCss(Object.entries(doc.tokens), doc.tokenMeta, Object.entries(doc.tokens), doc.themes).css}\n`
-      : undefined;
+    const incomingTokens = mode === 'pin' || args.includeTokens !== false ? formatTokensCss(doc, 'tailwind') : undefined;
 
     const isIdTakenOnDisk = async (candidate: string) => {
       const portExists = await access(join(dir, '.chort-port', candidate)).then(() => true, () => false);
@@ -612,11 +685,11 @@ export async function promoteToCode(
       const relModule = modulePathFor(itemId);
       const tsx = renderSeedTsx({ sourceFile, nodeName: safeNodeName, rev, portId, exportName, jsx });
       await writeSafeFile(root, relModule, tsx, true);
-      createdPaths.push(join(root, relModule), join(dir, '.chort-port', portId));
-      await writePortPacket(dir, portId, {
+      createdPaths.push(join(root, relModule));
+      createdPaths.push(await writePortPacket(dir, portId, {
         sourceFile, rev, mode, module: relModule, jsx, snapshot, screenshot, inspected, doc,
-        ...(current.linkedRoot && args.includeTokens !== false ? { incomingTokensCss: incomingTokens } : {}),
-      });
+        incomingTokensCss: incomingTokens,
+      }));
 
       const view = clampViewport(inspected.width, inspected.height);
       if (mode === 'element') {
@@ -723,8 +796,8 @@ export async function promoteToCode(
 
 export async function updateOrigin(
   deps: PromoteDeps,
-  args: { file: string; id: string; action: 'refresh' | 'clear-seeded' | 'unlink' | 'diff' },
-): Promise<{ ok: true; origin?: Origin; created?: number; skipped?: number; threads?: unknown[] }> {
+  args: { file: string; id: string; action: 'refresh' | 'clear-seeded' | 'unlink' | 'diff' | 'accept-drift'; offset?: number; accept?: { fingerprint: string; reason: string } },
+): Promise<{ ok: true; origin?: Origin; created?: number; skipped?: number; threads?: unknown[]; total?: number; offset?: number; nextOffset?: number; warnings?: string[] }> {
   const { dir: rawDir, docPath } = await deps.files.located(args.file);
   const dir = await realpath(rawDir);
   const rawManifest = await readFile(docPath, 'utf8');
@@ -740,7 +813,11 @@ export async function updateOrigin(
   if (args.action === 'diff') {
     const origin = entry.origin;
     const portId = boardIdSchema.parse(origin.portId ?? entry.id);
-    const saved = await readFile(join(dir, '.chort-port', portId, 'nodes.jsx'), 'utf8').catch(error => {
+    const path = join(dir, '.chort-port', portId, 'nodes.jsx');
+    const saved = await realpath(path).then(actual => {
+      if (actual !== path) throw Error('Unsafe Canvas snapshot');
+      return readFile(path, 'utf8');
+    }).catch(error => {
       if (error.code !== 'ENOENT') throw error;
       throw Error(`No saved Canvas snapshot for "${entry.id}" (.chort-port/${portId}/nodes.jsx); run \`chort code origin ${entry.id} --refresh\` or promote it again`);
     });
@@ -751,9 +828,13 @@ export async function updateOrigin(
       .filter(thread => thread.status === 'open' && thread.edit);
     const threads: unknown[] = [];
     let skipped = 0;
-    for (const diff of diffPortJsx(saved, snapshot)) {
-      const label = `Canvas tweak on ${JSON.stringify(diff.name)}`;
-      if (open.some(thread => thread.edit!.prop === diff.prop && thread.edit!.to === diff.to && thread.messages[0]?.text.startsWith(label))) { skipped++; continue; }
+    const changes = diffPortJsx(saved, snapshot);
+    const offset = args.offset ?? 0, end = offset + 25;
+    const names = new Map<string, string>();
+    for (const { name, nodeId } of changes) names.set(name, names.has(name) && names.get(name) !== nodeId ? '' : nodeId);
+    for (const diff of changes.slice(offset, end)) {
+      const label = `Canvas tweak on ${JSON.stringify(diff.name)}${names.get(diff.name) ? '' : ` (${diff.nodeId})`}`;
+      if (open.some(thread => thread.edit!.prop === diff.prop && thread.edit!.to === diff.to && thread.messages[0]?.text.startsWith(label + ':'))) { skipped++; continue; }
       const clip = (value: string, fallback: string) => value ? (value.length > 500 ? `${value.slice(0, 500)}…` : value) : fallback;
       const edit = { prop: diff.prop, from: diff.from, to: diff.to };
       const thread = await comments(dir, 'comment', {
@@ -766,28 +847,36 @@ export async function updateOrigin(
       deps.emitComment?.({ file: args.file, kind: 'comment', threadId: thread.id, boardId: thread.boardId, text: last.text, at: last.at, source: thread.source, edit });
       threads.push(thread);
     }
-    return { ok: true, origin, created: threads.length, skipped, threads };
+    return { ok: true, origin, created: threads.length, skipped, threads, total: changes.length, offset, ...(end < changes.length ? { nextOffset: end } : {}) };
   }
 
+  let packet: string | undefined, warnings: string[] | undefined;
   if (args.action === 'unlink') {
     delete entry.origin;
   } else if (args.action === 'clear-seeded') {
     delete entry.origin.seeded;
+  } else if (args.action === 'accept-drift') {
+    if (!args.accept) throw Error('Expected a drift fingerprint and reason');
+    entry.origin.acceptedDrift = args.accept;
   } else {
     const sourceFile = await deps.files.resolveFileId(entry.origin.file);
     const openDoc = await deps.open.get(sourceFile);
     const doc = openDoc.store.snapshot();
+    const rev = openDoc.store.rev;
     const byParent = buildByParent(doc);
     const { node, jsx, snapshot, screenshot, inspected } = await inspectSourceNode(deps, sourceFile, doc, byParent, entry.origin.nodeId);
-    const portId = entry.origin.portId ?? boardIdSchema.parse(entry.id);
+    const portId = `${entry.id.slice(0, 52)}-r${rev}-${crypto.randomUUID().slice(0, 8)}`;
     const mode: PromoteMode = manifest.system?.elements?.some(e => e.id === entry.id)
       ? 'element'
       : manifest.system?.components?.some(c => c.id === entry.id)
         ? 'component'
         : 'board';
-    await writePortPacket(dir, portId, {
+    warnings = inspected.warnings;
+    packet = await writePortPacket(dir, portId, {
       sourceFile,
-      rev: openDoc.store.rev,
+      rev,
+      entryId: entry.id,
+      incomingTokensCss: formatTokensCss(doc, 'tailwind'),
       mode,
       module: entry.module,
       jsx,
@@ -799,14 +888,20 @@ export async function updateOrigin(
     entry.origin = {
       ...entry.origin,
       nodeName: sanitizeInline(node.name).slice(0, 200) || entry.id,
-      rev: openDoc.store.rev,
+      rev,
       portId,
     };
+    delete entry.origin.acceptedDrift;
   }
 
-  const validated = manifestSchema.parse(manifest);
-  if (!await replaceFile(docPath, JSON.stringify(validated, null, 2) + '\n', rawManifest)) {
-    throw Error('Manifest changed while updating origin');
+  try {
+    const validated = manifestSchema.parse(manifest);
+    if (!await replaceFile(docPath, JSON.stringify(validated, null, 2) + '\n', rawManifest)) {
+      throw Error('Manifest changed while updating origin');
+    }
+  } catch (error) {
+    if (packet) await rm(packet, { recursive: true, force: true });
+    throw error;
   }
-  return { ok: true, ...(entry.origin ? { origin: entry.origin } : {}) };
+  return { ok: true, ...(entry.origin ? { origin: entry.origin } : {}), ...(warnings?.length ? { warnings } : {}) };
 }

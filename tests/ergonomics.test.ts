@@ -297,6 +297,17 @@ describe('fit_to_content & contact sheets', () => {
         { label: 'dark', theme: 'dark' },
       ], { maxLongEdge: 1200 });
 
+      const region = { x: 15, y: 5, width: 20, height: 40 };
+      await h.call('get_screenshot', { nodeId: boardId, states: 'all', region, maxAspect: 1 });
+      expect(h.stage.captureSheet).toHaveBeenLastCalledWith(boardId, 'webp', 1, expect.any(Array), { maxLongEdge: 1200, region, maxAspect: 1 });
+
+      const box = { x: 0, y: 0, width: 320, height: 4000 };
+      h.stage.rect.mockResolvedValueOnce(box);
+      h.stage.capture.mockResolvedValueOnce({ box, mime: 'image/png', bytes: Uint8Array.of(1) });
+      const settings = { nodeId: boardId, state: 'hover', theme: 'dark', scale: 2, format: 'png', maxLongEdge: 900 };
+      const tall = await h.call('get_screenshot', settings);
+      expect(json(tall.text).next[0].args).toEqual({ ...settings, fileId: 'Sheets.chort', region: { x: 0, y: 640, width: 320, height: 640 } });
+
       await expect(h.call('get_screenshot', { nodeId: boardId, states: 'all', themes: 'all' })).rejects.toThrow(/not both/i);
       await expect(h.call('get_screenshot', { nodeId: boardId, theme: 'nope' })).rejects.toThrow(/Unknown theme/i);
     } finally { await h.close(); }
@@ -304,14 +315,67 @@ describe('fit_to_content & contact sheets', () => {
 });
 
 describe('search_icons', () => {
+  const offline = vi.fn<typeof fetch>(() => { throw Error('Unexpected network request'); });
+
+  it('defaults billing to Lucide outline and returns query-specific counts within the local latency budget', async () => {
+    const library = createIcons({ root: '.', fetch: offline });
+    const times: number[] = [];
+    for (let i = 0; i < 25; i++) {
+      const start = performance.now();
+      const result = await library.lookup({ query: 'billing' });
+      times.push(performance.now() - start);
+      expect(result.appliedStyle).toBe('outline');
+      expect(result.appliedPack).toBe('lucide');
+      expect(result.availablePacks?.lucide).toBe(result.total);
+      expect(result.availableStyles?.outline).toBeGreaterThanOrEqual(result.total ?? 0);
+      expect(result.availableStyles?.solid).toBeGreaterThan(0);
+      expect(result.icons).toHaveLength(8);
+      expect(result.icons.every(hit => hit.id.startsWith('lucide:') && hit.style === 'outline' && hit.license && hit.svg)).toBe(true);
+    }
+    expect(times.sort((a, b) => a - b)[12]).toBeLessThan(5);
+    expect(offline).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['outline', 'lucide'], ['thin', 'ph'], ['solid', 'heroicons'], ['duotone', 'ph'], ['sharp', 'ic'],
+  ] as const)('locks the tool to %s and single pack %s without mixing packs', async (style, pack) => {
+    const h = await setupTools();
+    try {
+      const result = json((await h.call('search_icons', { query: 'settings', style, limit: 30, includeSvg: false })).text);
+      expect(result.appliedStyle).toBe(style);
+      expect(result.appliedPack).toBe(pack);
+      expect(result.icons.length).toBeGreaterThan(0);
+      expect(result.icons.every((hit: { id: string; style: string; svg?: string }) => hit.id.startsWith(pack + ':') && hit.style === style && !hit.svg)).toBe(true);
+    } finally { await h.close(); }
+  });
+
+  it('intersects pack and style, resolves exact IDs in order and keeps local misses offline', async () => {
+    const library = createIcons({ root: '.', fetch: offline });
+    const result = await library.lookup({ query: 'arrow right', prefix: 'ph', style: 'duotone', limit: 3 });
+    expect(result.icons.length).toBeGreaterThan(0);
+    for (const hit of result.icons) {
+      expect(hit.id).toMatch(/^ph:.*-duotone$/);
+      expect(hit).toMatchObject({ style: 'duotone', license: 'MIT' });
+      expect(hit.svg).toContain('opacity=');
+    }
+    const exact = await library.lookup({ icons: ['lucide:arrow-right', 'ph:gear-duotone'], size: 20 });
+    expect(exact.icons.map(hit => hit.id)).toEqual(['lucide:arrow-right', 'ph:gear-duotone']);
+    expect(exact.icons[0].svg).toContain('width="20" height="20"');
+    expect((await library.lookup({ query: 'gear', prefix: 'ph' })).availableStyles?.thin).toBeGreaterThan(0);
+    expect((await library.lookup({ query: 'xyzmissing', prefix: 'ph' })).icons).toEqual([]);
+    expect((await library.lookup({ query: 'gear', prefix: 'unknown', style: 'thin' })).icons).toEqual([]);
+    expect((await library.lookup({ icons: ['ph:gear-duotone', 'lucide:arrow-right'], style: 'thin' })).missing).toEqual(['ph:gear-duotone', 'lucide:arrow-right']);
+    expect(offline).not.toHaveBeenCalled();
+  });
+
   it('searches Iconify, sanitizes SVGs, resolves aliases, and serves repeat lookups from local cache', async () => {
     const root = await mkdtemp(join(tmpdir(), 'chort-icons-')); roots.push(root);
     let fetches = 0;
     const mockFetch = (async (url: string | URL) => {
       fetches++;
       const s = String(url);
-      if (s.includes('/search?')) return new Response(JSON.stringify({ total: 1, icons: ['lucide:sparkle'] }));
-      if (s.includes('/lucide.json')) return new Response(JSON.stringify({
+      if (s.includes('/search?')) return new Response(JSON.stringify({ total: 1, icons: ['fixture:sparkle'] }));
+      if (s.includes('/fixture.json')) return new Response(JSON.stringify({
         width: 24, height: 24,
         icons: { sparkle: { body: '<path onclick="alert(1)" d="M12 2l2 7h7"/><script>evil()</script>' } },
         aliases: { star: { parent: 'sparkle' } },
@@ -320,23 +384,24 @@ describe('search_icons', () => {
     }) as typeof fetch;
 
     const icons = createIcons({ root, fetch: mockFetch });
-    const first = await icons.lookup({ query: 'sparkle', prefix: 'lucide', limit: 4, size: 20 });
+    const first = await icons.lookup({ query: 'sparkle', prefix: 'fixture', limit: 4, size: 20 });
     expect(first.icons).toHaveLength(1);
-    expect(first.icons[0].id).toBe('lucide:sparkle');
+    expect(first.icons[0].id).toBe('fixture:sparkle');
     expect(first.icons[0].svg).toContain('width="20" height="20"');
     expect(first.icons[0].svg).not.toContain('<script');
     expect(first.icons[0].svg).not.toContain('onclick');
+    expect(fetches).toBe(2);
     const fetchesAfterFirst = fetches;
 
     // Second instance reading the same workspace cache dir hits disk with 0 fetches.
     const coldIcons = createIcons({ root, fetch: mockFetch });
-    const cached = await coldIcons.lookup({ icons: ['lucide:sparkle'], size: 16 });
+    const cached = await coldIcons.lookup({ icons: ['fixture:sparkle'], size: 16 });
     expect(cached.icons[0].svg).toContain('width="16" height="16"');
     expect(fetches).toBe(fetchesAfterFirst);
 
     // Alias resolves cleanly.
-    const aliasRes = await icons.lookup({ icons: ['lucide:star'] });
-    expect(aliasRes.icons[0].id).toBe('lucide:star');
+    const aliasRes = await icons.lookup({ icons: ['fixture:star'] });
+    expect(aliasRes.icons[0].id).toBe('fixture:star');
     expect(aliasRes.icons[0].svg).toContain('<path');
   });
 });

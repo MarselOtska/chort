@@ -1,3 +1,8 @@
+import { createHash } from 'node:crypto';
+import { readFile, realpath } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { Origin, ReviewResult } from '../../shared/code.ts';
+import { id } from './manifest.ts';
 import { PNG } from 'pngjs';
 import { pixelDiffPng } from '../doc/diff.ts';
 
@@ -20,4 +25,25 @@ export function diffBoardPng(referencePng: Uint8Array, actualPng: Uint8Array): {
     if (y > maxY) maxY = y;
   }
   return { diffPct: rounded, diffPixels, ...(maxX >= 0 && { worstRegion: { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 } }) };
+}
+
+// Use the frozen image's actual dimensions even if the app has since changed its viewports.
+export async function readPortReference(dir: string, origin: Origin) {
+  if (!origin.portId) throw Error('missing port id');
+  const path = join(dir, '.chort-port', id.parse(origin.portId), 'screenshot.png');
+  if (await realpath(path).catch(() => null) !== path) throw Error('missing screenshot.png');
+  const bytes = await readFile(path);
+  if (bytes.length < 24 || bytes.toString('ascii', 1, 4) !== 'PNG') throw Error('invalid screenshot.png');
+  const width = bytes.readUInt32BE(16), height = bytes.readUInt32BE(20);
+  if (!width || !height || width > 3840 || height > 8000) throw Error('unsupported reference dimensions');
+  return { bytes, width, height };
+}
+
+export function comparePort(result: ReviewResult, origin: Origin, reference: Buffer, actual: Uint8Array) {
+  const { diffPct, worstRegion } = diffBoardPng(reference, actual);
+  const fingerprint = createHash('sha256').update(reference).update(actual).digest('hex');
+  const accepted = origin.acceptedDrift?.fingerprint === fingerprint ? origin.acceptedDrift.reason : undefined;
+  result.portDrift = { diffPct, worstRegion, fingerprint, accepted };
+  const region = worstRegion ? ` (region ${worstRegion.x},${worstRegion.y} ${worstRegion.width}x${worstRegion.height})` : '';
+  result.findings.push({ rule: 'port-drift', detail: `${diffPct}% pixels differ from Canvas reference${region}${accepted ? ' · Accepted — ' + accepted : ''}`, heuristic: diffPct < 15 || !!accepted });
 }

@@ -6,4 +6,4 @@ export const isSystemFontFamily = (family: string): boolean =>
 // Shared by the stage and editor font-sync gates: only these node fields can change which fonts a page needs.
 // Parent and instance state change what a node inherits or shows; a custom property can feed font-family: var(--x).
 const fontPart = (styles?: readonly (readonly [string, ...unknown[]])[]) => styles?.filter(([name]) => name.startsWith('font') || name.startsWith('--'));
-export const fontKey = (node?: Doc['nodes'][string]) => node && JSON.stringify([node.type, node.tag, node.parent, node.state, fontPart(node.styles), fontPart(node.off), node.states && Object.values(node.states).map(fontPart), /font/i.test(node.text ?? '') && node.text, /font/i.test(node.svg ?? '') && node.svg]);
+export const fontKey = (node?: Doc['nodes'][string]) => node && JSON.stringify([node.type, node.tag, node.parent, node.state, node.theme, fontPart(node.styles), fontPart(node.off), node.states && Object.values(node.states).map(fontPart), /font/i.test(node.text ?? '') && node.text, /font/i.test(node.svg ?? '') && node.svg]);

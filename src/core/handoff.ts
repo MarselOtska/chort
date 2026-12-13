@@ -28,6 +28,23 @@ export type BatchHandoffInput = {
   fontSource?: (family: string) => Promise<string | undefined>;
 };
 type Font = { family: string; weights: string[]; styles: string[]; source?: string };
+export type DocCapturer = (file: string, doc: Doc, nodeId: string, scale?: number) => Promise<{ bytes: Uint8Array; mime: string; width: number; height: number }>;
+
+export async function captureReference(
+  deps: { captureDoc?: DocCapturer; exporter?: { render: (file: string, nodeId: string, format: 'png', scale: number) => Promise<{ bytes: Uint8Array }> } },
+  file: string, doc: Doc, nodeId: string, current: () => Doc | undefined,
+): Promise<Pick<HandoffInput, 'screenshot' | 'measured'>> {
+  try {
+    if (deps.captureDoc) {
+      const { bytes, width, height } = await deps.captureDoc(file, doc, nodeId, 1);
+      return { screenshot: bytes, measured: { width, height } };
+    }
+    if (!deps.exporter) return { screenshot: 'no renderer was available' };
+    const { bytes } = await deps.exporter.render(file, nodeId, 'png', 1);
+    if (current() !== doc) return { screenshot: 'Canvas changed during capture' };
+    return { screenshot: bytes };
+  } catch (error) { return { screenshot: `capture failed (${(error as Error).message})` }; }
+}
 
 const assetRef = /assets\/[a-f0-9]{64}\.(?:png|jpg|webp|gif|svg|ico|mp4|webm|mov)/g;
 const generic = new Set(['serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui', 'emoji', 'math', 'inherit', 'initial', 'unset']);
@@ -67,12 +84,12 @@ export function buildByParent(doc: Doc): Map<string, Node[]> {
   return byParent;
 }
 
-function formatTokensCss(doc: Doc, format?: HandoffFormat): string | undefined {
+export function formatTokensCss(doc: Doc, format?: HandoffFormat): string | undefined {
   const tokens = Object.entries(doc.tokens);
   if (!tokens.length) return undefined;
   if (format === 'shadcn') return `${formatShadcnTokensCss(tokens, doc.tokenMeta, tokens, doc.themes).css}\n`;
   if (format === 'tailwind') return `${formatTailwindTokensCss(tokens, doc.tokenMeta, tokens, doc.themes).css}\n`;
-  const blocks = [`:root {\n${tokens.map(([name, value]) => `  ${name}: ${value};`).join('\n')}\n}`, ...formatThemeBlocksCss(doc.themes)];
+  const blocks = [`:root {\n${tokens.map(([name, value]) => `  ${name}: ${value};`).join('\n')}\n}`, ...formatThemeBlocksCss(doc.themes, undefined, { entries: tokens })];
   return `${blocks.join('\n\n')}\n`;
 }
 
@@ -105,13 +122,15 @@ export async function inspectBoard(
   const walk = (node: Node) => { subtree.push(node); kids(node.id).forEach(walk); };
   walk(root);
 
-  const resolve = (value: string, depth = 0): string => depth > 5 ? value : value.replace(/var\(\s*(--[a-zA-Z0-9_-]+)\s*(?:,([^)]*))?\)/g, (_, name: string, fallback?: string) => resolve(doc.tokens[name] ?? fallback?.trim() ?? '', depth + 1));
-  const firstFamily = (stack: string) => resolve(stack).split(',').map(item => item.trim().replace(/^["']|["']$/g, '')).find(item => item && !generic.has(item.toLowerCase()) && !item.toLowerCase().startsWith('ui-'));
+  const resolve = (value: string, theme?: string, depth = 0): string => depth > 5 ? value : value.replace(/var\(\s*(--[a-zA-Z0-9_-]+)\s*(?:,([^)]*))?\)/g, (_, name: string, fallback?: string) => resolve((theme ? doc.themes?.[theme]?.[name] : undefined) ?? doc.tokens[name] ?? fallback?.trim() ?? '', theme, depth + 1));
+  const firstFamily = (stack: string) => stack.split(',').map(item => item.trim().replace(/^["']|["']$/g, '')).find(item => item && !generic.has(item.toLowerCase()) && !item.toLowerCase().startsWith('ui-'));
+  const themes = new Map<string, string | undefined>();
+  for (const node of [...ancestors, ...subtree]) themes.set(node.id, node.theme ?? themes.get(node.parent));
   type Face = { family?: string; weight: string; style: string };
   const apply = (node: Node, inherited: Face): Face => {
     const face = { ...inherited };
     for (const [name, raw] of node.styles) {
-      const value = resolve(raw).replace(/\s*!important\s*$/i, '').trim();
+      const value = resolve(raw, themes.get(node.id)).replace(/\s*!important\s*$/i, '').trim();
       if (name === 'font-family') face.family = firstFamily(value) ?? face.family;
       if (name === 'font-weight') face.weight = weightWord[value] ?? value;
       if (name === 'font-style') face.style = value;
@@ -159,7 +178,8 @@ export async function inspectBoard(
 
   const usedBy = new Map<string, string[]>();
   for (const node of subtree) {
-    const text = [node.src ?? '', node.svg ?? '', node.text ?? '', ...[node.styles, ...Object.values(node.states ?? {})].flat().map(([, value]) => resolve(value))].join('\n');
+    if ((node.type === 'image' || node.type === 'video') && !node.src) warnings.push(`${node.type} unavailable: ${node.name} (${node.id}) has no source.`);
+    const text = [node.src ?? '', node.svg ?? '', node.text ?? '', ...[node.styles, ...Object.values(node.states ?? {})].flat().map(([, value]) => resolve(value, themes.get(node.id)))].join('\n');
     for (const path of new Set(text.match(assetRef) ?? [])) usedBy.set(path, [...usedBy.get(path) ?? [], node.id]);
   }
   if (typeof screenshot === 'string') warnings.push(`Screenshot skipped: ${screenshot}`);
@@ -175,7 +195,10 @@ export async function inspectBoard(
   }
 
   const px = (name: string) => { const value = [...root.styles].reverse().find(([key]) => key === name)?.[1]; return value && /^\d+(\.\d+)?px$/.test(value.trim()) ? Number.parseFloat(value) : undefined; };
-  const width = px('width') ?? measured?.width, height = px('height') ?? measured?.height;
+  // The 1x PNG includes layout constraints and Chromium's integer clip rounding.
+  const png = typeof screenshot !== 'string' && screenshot.length >= 24 ? Buffer.from(screenshot.buffer, screenshot.byteOffset, 24) : undefined;
+  const size = png?.toString('ascii', 12, 16) === 'IHDR' ? { width: png.readUInt32BE(16), height: png.readUInt32BE(20) } : undefined;
+  const width = size?.width ?? px('width') ?? measured?.width, height = size?.height ?? px('height') ?? measured?.height;
   const notes = subtree.filter(node => node.note).map(node => ({ id: node.id, name: node.name, note: node.note! }));
   const nodes = subtree.map(node => {
     const main = mainOf(doc.nodes, node);
@@ -184,6 +207,7 @@ export async function inspectBoard(
       ...(node.component ? { component: true as const } : {}),
       ...(main ? { instanceOf: main.id, componentName: main.name } : {}),
       ...(node.state ? { state: node.state } : {}),
+      ...(node === root || node.theme ? { theme: themes.get(node.id) } : {}),
       ...(node.note ? { note: node.note } : {}),
     };
   });
@@ -250,7 +274,7 @@ export async function buildHandoff(input: HandoffInput) {
     page: page ? { id: page.id, name: page.name, ...(page.note ? { note: page.note } : {}) } : undefined,
     ...(systemPage?.note ? { systemNote: systemPage.note } : {}),
     root: { id: root.id, name: root.name, ...(width === undefined ? {} : { width }), ...(height === undefined ? {} : { height }) },
-    nodes, notes, tokens: doc.tokens, fonts: [...fonts.values()], assets, warnings,
+    nodes, notes, tokens: doc.tokens, themes: doc.themes, fonts: [...fonts.values()], assets, warnings,
   };
   files['manifest.json'] = `${JSON.stringify(manifest, null, 2)}\n`;
   files['HANDOFF.md'] = md;
@@ -376,7 +400,7 @@ export async function buildBatchHandoff(input: BatchHandoffInput) {
     ...(input.format && input.format !== 'inline-styles' ? { format: input.format } : {}),
     ...(brief ? { brief } : {}),
     ...(systemPage?.note ? { systemNote: systemPage.note } : {}),
-    tokens: doc.tokens, fonts: [...sharedFonts.values()], assets: [...sharedAssets.values()],
+    tokens: doc.tokens, themes: doc.themes, fonts: [...sharedFonts.values()], assets: [...sharedAssets.values()],
     boards: boardSummaries, warnings: allWarnings,
   };
   files['manifest.json'] = `${JSON.stringify(rootManifest, null, 2)}\n`;

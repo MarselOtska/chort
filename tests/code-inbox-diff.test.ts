@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApplication } from '../src/core/main.ts';
@@ -28,17 +28,93 @@ it('diffs Canvas port snapshots by node id: text first, then changed, added and 
     { nodeId: 'a', name: 'Hero', prop: 'color', from: 'red', to: 'blue' },
     { nodeId: 'a', name: 'Hero', prop: 'font-size', from: '', to: '14px' },
     { nodeId: 'a', name: 'Hero', prop: 'width', from: '10px', to: '' },
+    { nodeId: 'c', name: 'New', prop: 'layer', from: '', to: 'New (c)' },
   ]);
+  expect(diffPortJsx(after, before)).toContainEqual({ nodeId: 'c', name: 'New', prop: 'layer', from: 'New (c)', to: '' });
   const wide = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`--v${i}`, String(i)]));
-  expect(diffPortJsx(line('a', 'A', {}), line('a', 'A', wide))).toHaveLength(25);
+  expect(diffPortJsx(line('a', 'A', {}), line('a', 'A', wide))).toHaveLength(40);
+  const withNote = (note: string, style: Record<string, string>) =>
+    `<div data-node-id="n1" data-layer=${`{${JSON.stringify({ type: 'frame', note })}}`} data-name="Card" style={${JSON.stringify(style)}} />`;
+  expect(diffPortJsx(
+    withNote('Remove style={{}} } data-name="fake" here', { color: 'red', width: '100px' }),
+    withNote('Remove style={{}} } data-name="fake" here', { color: 'blue', width: '100px' }),
+  )).toEqual([{ nodeId: 'n1', name: 'Card', prop: 'color', from: 'red', to: 'blue' }]);
 });
 
 let app: Awaited<ReturnType<typeof createApplication>>, root: string;
 beforeEach(async () => {
   root = await realpath(await mkdtemp(join(tmpdir(), 'chort-inbox-test-')));
-  app = await createApplication({ workspace: root, dev: false, port: await freeCodePort() });
+  app = await createApplication({ workspace: root, port: await freeCodePort() });
 });
 afterEach(async () => { await app.close(); await rm(root, { recursive: true, force: true }); });
+
+it('freezes one measured revision in editor, MCP and Code, and publishes a complete refresh or none', async () => {
+  const human = { kind: 'human' as const, id: 'local', name: 'You' };
+  const canvas = (await app.files.create('Fit')).file;
+  const { store } = await app.open.get(canvas);
+  await store.commit(human, 'seed', { name: 'setTokens', args: { set: { '--ink': '#123456' } } });
+  const nodeId = (await store.commit(human, 'seed', { name: 'insertNodes', args: { parent: 'p1', nodes: [{
+    type: 'frame', name: 'Hero', styles: [['width', '640px'], ['height', 'fit-content'], ['background', 'var(--ink)']],
+    children: [{ type: 'frame', name: 'Content', styles: [['height', '1120px']] }],
+  }] } })).created[0];
+  const size = { width: 640, height: 1120 }, rev = store.rev;
+  const editor = (await app.api('export.handoff', { file: canvas, nodeId })).body as { path: string };
+  const mcp = JSON.parse((await app.registry.call('export_handoff', { fileId: canvas, nodeId }, 'Codex')).text.split('\n').slice(1).join('\n'));
+  const { file, items: [{ id }] } = (await app.api('code/promote', { sourceFile: canvas, nodeIds: [nodeId] })).body as { file: string; items: { id: string }[] };
+  const dir = join(root, file), packets = join(dir, '.chort-port'), original = join(packets, id);
+  const json = async (path: string) => JSON.parse(await readFile(path, 'utf8'));
+  const manifestPath = join(dir, 'chort.json');
+  expect((await json(manifestPath)).boards[0].viewports[0]).toEqual(size);
+  for (const path of [editor.path, mcp.path, original]) {
+    const png = await readFile(join(path, 'screenshot.png'));
+    expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([640, 1120]);
+    expect(await json(join(path, 'manifest.json'))).toMatchObject({ rev, [path === original ? 'size' : 'root']: size });
+  }
+  const deps = { files: app.files, open: app.open, state: app.state, assets: app.assets, template: join(process.cwd(), 'templates/code') };
+  const args = { file, id, action: 'refresh' as const };
+  await store.commit(human, 'remove', { name: 'setTokens', args: { remove: ['--ink'] } });
+  const frozen = store.rev;
+  const next = await updateOrigin({ ...deps, captureDoc: async () => {
+    await store.commit(human, 'late', { name: 'setNote', args: { id: nodeId, note: 'After capture' } });
+    throw Error('no renderer');
+  } }, args);
+  expect(next.origin!.rev).toBe(frozen);
+  const current = join(packets, next.origin!.portId!);
+  expect(await readdir(original)).toEqual(expect.arrayContaining(['screenshot.png', 'tokens.incoming.css']));
+  expect((await readdir(current)).sort()).toEqual(['PORT.md', 'board.jsx', 'manifest.json', 'nodes.jsx']);
+  expect(await json(join(current, 'manifest.json'))).toMatchObject({ rev: frozen, notes: [], tokens: {}, warnings: [expect.stringContaining('no renderer')] });
+  expect((await json(manifestPath)).boards[0].origin).toEqual(next.origin);
+  const existing = await readdir(packets);
+  await expect(updateOrigin({ ...deps, captureDoc: async () => {
+    await writeFile(manifestPath, (await readFile(manifestPath, 'utf8')) + '\n');
+    throw Error('no renderer');
+  } }, args)).rejects.toThrow('Manifest changed');
+  expect(await readdir(packets)).toEqual(existing);
+  expect((await json(manifestPath)).boards[0].origin).toEqual(next.origin);
+}, 30000);
+
+it('pages through structural edits and theme changes, including same-named layers', async () => {
+  const human = { kind: 'human' as const, id: 'local', name: 'You' };
+  const canvas = (await app.files.create('Structure')).file;
+  const { store } = await app.open.get(canvas);
+  const nodeId = (await store.commit(human, 'seed', { name: 'insertNodes', args: { parent: 'p1', nodes: [{
+    type: 'frame', name: 'Panel', styles: [['width', '500px'], ['height', '300px']],
+  }] } })).created[0];
+  const { file, items: [{ id }] } = (await app.api('code/promote', { sourceFile: canvas, nodeIds: [nodeId] })).body as { file: string; items: { id: string }[] };
+  await store.commit(human, 'change', { name: 'batch', args: { operations: [
+    { name: 'setTokens', args: { set: { '--ink': 'black' }, themes: { dark: { '--ink': 'white' } } } },
+    { name: 'setTheme', args: { ids: [nodeId], theme: 'dark' } },
+    { name: 'insertNodes', args: { parent: nodeId, nodes: Array.from({ length: 26 }, () => ({ type: 'frame' as const, name: 'Row', styles: [] })) } },
+  ] } });
+  const diff = async (offset: number) => (await app.api('code/origin', { file, id, action: 'diff', offset })).body;
+  expect(await diff(0)).toMatchObject({ created: 25, total: 29, nextOffset: 25 });
+  expect(await diff(25)).toMatchObject({ created: 4, total: 29, offset: 25 });
+  expect(await diff(25)).toMatchObject({ created: 0, skipped: 4 });
+  const comments = (await app.api('code/comments', { file })).body as { edit: { prop: string; to: string } }[];
+  expect(comments.map(c => c.edit)).toContainEqual({ prop: 'theme dark --ink', from: '', to: 'white' });
+  expect(comments.map(c => c.edit)).toContainEqual({ prop: 'theme', from: '', to: 'dark' });
+  expect(new Set(comments.filter(c => c.edit.prop === 'layer').map(c => c.edit.to)).size).toBe(26);
+}, 30000);
 
 it('turns Canvas tweaks on a promoted board into deduplicated structured Code comments without touching chort.json', async () => {
   const human = { kind: 'human' as const, id: 'local', name: 'You' };

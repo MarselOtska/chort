@@ -89,7 +89,7 @@ export function LeftPanel({
         [
           label,
           state.theme.tokens.filter(
-            (t) => t.group === label && (!q || t.name.toLowerCase().includes(q) || t.value.toLowerCase().includes(q)),
+            (t) => t.group === label && (!q || t.theme?.toLowerCase().includes(q) || t.name.toLowerCase().includes(q) || t.value.toLowerCase().includes(q)),
           ),
         ] as const,
     )
@@ -251,6 +251,7 @@ export function LeftPanel({
           <div className="code-scroll">
             {tab === 'theme' ? (
               <div className="code-theme">
+                {state.theme.tokens.length > 0 && <small className="code-muted">{state.theme.source ?? 'tokens.css'}</small>}
                 <SearchField
                   className="field-flat code-theme-search"
                   placeholder="Search tokens"
@@ -271,7 +272,7 @@ export function LeftPanel({
                         <span>{label}</span>
                         <small>{tokens.length}</small>
                       </PlainButton>
-                      {open && tokens.map((t, i) => <TokenField key={t.name + i} token={t} state={state} />)}
+                      {open && tokens.map((t, i) => <TokenField key={[t.name, t.theme, i].join(":")} token={t} state={state} />)}
                     </section>
                   );
                 })}

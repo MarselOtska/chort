@@ -1,7 +1,7 @@
 import type { Doc, Node } from './types.ts';
 import { serializeShader, shaderFallback } from './shader.ts';
 import { isBoundary, mainOf, shownState, stateStyles } from './states.ts';
-import { TAILWIND_TOKEN_NAMESPACE, isSelfAlias, tailwindTokenName } from './tokens.ts';
+import { TAILWIND_TOKEN_NAMESPACE, isSelfAlias, tailwindTokenName, themeDeclarations } from './tokens.ts';
 export { TAILWIND_TOKEN_NAMESPACE, tailwindTokenName };
 
 const unsafeTags = new Set(['script', 'iframe', 'object', 'embed', 'style', 'link', 'meta', 'base']);
@@ -99,6 +99,8 @@ const GENERIC_LAYER_NAME = /^(?:Frame|Text|Image|Video|SVG|Div|Container|Group|L
 export function getJsx(doc: Doc, nodeId: string, sanitized: Record<string, { text?: string; svg?: string }>, options: JsxOptions = {}): string {
   const node = doc.nodes[nodeId];
   if (!node) throw new Error(`Node not found: ${nodeId}`);
+  let rootTheme = node.theme;
+  for (let at = doc.nodes[node.parent]; at && !rootTheme; at = doc.nodes[at.parent]) rootTheme = at.theme;
   const byParent = new Map<string, Node[]>();
   for (const child of Object.values(doc.nodes).sort((a, b) => a.order < b.order ? -1 : a.order > b.order ? 1 : 0)) (byParent.get(child.parent) ?? byParent.set(child.parent, []).get(child.parent)!).push(child);
   const kids = (item: Node) => byParent.get(item.id) ?? [];
@@ -144,9 +146,11 @@ export function getJsx(doc: Doc, nodeId: string, sanitized: Record<string, { tex
     const group = scope === item.id && rules.has(item.id), css = group && !tailwind ? rules.get(item.id)!.join('') : '', notes = scope === item.id ? skipped.get(item.id)?.join('') ?? '' : '';
     // A shader frame exports a static gradient fallback (when it has no fill of its own) and its params as data-shader.
     const shaded = base.type === 'frame' && base.shader ? { ...base, styles: base.styles.some(([name]) => ['background', 'background-color', 'background-image'].includes(name)) ? base.styles : [['background', shaderFallback(base.shader)] as [string, string], ...base.styles] } : base;
-    const data = `${group && !tailwind ? ` data-c="${item.id}"` : ''}${own.data ? ` data-n="${item.id}"` : ''}${scope === item.id && item.state ? ` data-state="${item.state}"` : ''}${item.theme ? ` data-theme="${item.theme}"` : ''}`;
-    const rootTokens: [string, string][] = isRoot && options.includeTokens !== false
-      ? Object.entries(doc.tokens)
+    const theme = isRoot ? rootTheme : item.theme;
+    const data = `${group && !tailwind ? ` data-c="${item.id}"` : ''}${own.data ? ` data-n="${item.id}"` : ''}${scope === item.id && item.state ? ` data-state="${item.state}"` : ''}${theme ? ` data-theme="${theme}"` : ''}`;
+    const overrides = theme && doc.themes?.[theme];
+    const rootTokens: [string, string][] = (isRoot || overrides) && options.includeTokens !== false
+      ? Object.entries(isRoot ? { ...doc.tokens, ...overrides } : themeDeclarations(Object.entries(doc.tokens), overrides || {}))
           .map(([name, value]): [string, string] => [tokenMap?.get(name) ?? name, rewriteTokens(value)])
           .filter(([mapped, value]) => !isSelfAlias(mapped, value))
       : [];
@@ -160,9 +164,9 @@ export function getJsx(doc: Doc, nodeId: string, sanitized: Record<string, { tex
       else if (item.type === 'frame' && item.name.trim() && !GENERIC_LAYER_NAME.test(item.name.trim())) label = item.name;
     }
     const prefix = label ? `${pad}{/* ${commentText(label)} */}\n` : '';
-    if (item.type === 'image') return `${prefix}${pad}<${tag}${attrs} src={${JSON.stringify(item.src ?? '')}} alt={${JSON.stringify(item.alt ?? item.name)}} />`;
+    if (item.type === 'image') return `${prefix}${pad}<${tag}${attrs} ${item.src ? `src={${JSON.stringify(item.src)}} ` : ''}alt={${JSON.stringify(item.alt ?? (item.src ? item.name : ''))}} />`;
     if (item.type === 'text' && tag === 'input') return `${prefix}${pad}<input${attrs} type={${JSON.stringify(item.inputType ?? 'text')}}${item.placeholder !== undefined ? ` placeholder={${JSON.stringify(item.placeholder)}}` : ''} />`;
-    if (item.type === 'video') return `${prefix}${pad}<${tag}${attrs} src={${JSON.stringify(item.src ?? '')}}${item.video?.loop ? ' loop' : ''}${item.video?.muted ? ' muted' : ''}${item.video?.autoplay ? ' autoPlay' : ''} playsInline />`;
+    if (item.type === 'video') return `${prefix}${pad}<${tag}${attrs}${item.src ? ` src={${JSON.stringify(item.src)}}` : ''}${item.video?.loop ? ' loop' : ''}${item.video?.muted ? ' muted' : ''}${item.video?.autoplay ? ' autoPlay' : ''} playsInline />`;
     if (voidTags.has(tag)) return `${prefix}${pad}<${tag}${attrs} />`;
     if (item.type === 'svg') {
       if (sanitized[item.id]?.svg === undefined) throw Error(`Missing sanitized SVG: ${item.id}`);

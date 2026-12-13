@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import { lstat, mkdir, open, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { localIconLibrary, type IconStyle } from './icon-library.ts';
 import { workspaceMetadataDir } from './workspace/metadata.ts';
 
 const ICONIFY_API = 'https://api.iconify.design';
@@ -11,8 +12,8 @@ const ICON_ID = /^([a-z0-9]+(?:-[a-z0-9]+)*):([a-z0-9]+(?:-[a-z0-9]+)*)$/;
 const PREFIX_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 type IconEntry = { body: string; width: number; height: number; left?: number; top?: number };
-export type IconResult = { id: string; svg?: string };
-export type IconLookupResult = { icons: IconResult[]; total?: number; missing?: string[] };
+export type IconResult = { id: string; svg?: string; style?: IconStyle; license?: string };
+export type IconLookupResult = { icons: IconResult[]; total?: number; missing?: string[]; appliedStyle?: IconStyle | null; appliedPack?: string | null; availableStyles?: Record<IconStyle, number>; availablePacks?: Record<string, number> };
 
 async function readLimited(response: Response, max = MAX_RESPONSE_BYTES): Promise<string> {
   if (Number(response.headers.get('content-length')) > max) throw Error('Iconify response exceeds size limit');
@@ -51,6 +52,7 @@ function buildSvg(entry: IconEntry, size?: number): string {
 export function createIcons({ root, metadata = workspaceMetadataDir(root), fetch: request = globalThis.fetch }: {
   root: string; metadata?: string; fetch?: typeof fetch;
 }) {
+  const local = localIconLibrary();
   const dir = join(metadata, 'icons');
   const mem = new Map<string, IconEntry>();
   const searchCache = new Map<string, { at: number; total: number; icons: string[] }>();
@@ -147,31 +149,50 @@ export function createIcons({ root, metadata = workspaceMetadataDir(root), fetch
     return { found, missing };
   }
 
-  async function lookup(args: { query?: string; icons?: string[]; prefix?: string; limit?: number; size?: number; includeSvg?: boolean }, signal?: AbortSignal): Promise<IconLookupResult> {
+  async function lookup(args: { query?: string; icons?: string[]; prefix?: string; style?: IconStyle; limit?: number; size?: number; includeSvg?: boolean }, signal?: AbortSignal): Promise<IconLookupResult> {
+    const prefix = args.prefix?.trim().toLowerCase();
+    if (prefix && !PREFIX_RE.test(prefix)) throw Error(`Invalid icon prefix: ${args.prefix}`);
     if (args.icons?.length) {
       const list = [...new Set(args.icons.map(s => s.trim().toLowerCase()))].slice(0, 20);
-      const { found, missing } = await resolveIcons(list, args.size, signal);
-      return {
-        icons: list.filter(id => found.has(id)).map(id => ({ id, svg: found.get(id)! })),
-        ...(missing.length ? { missing } : {}),
-      };
+      const results = new Map<string, IconResult>();
+      const remote: string[] = [];
+      for (const id of list) {
+        if (prefix && !id.startsWith(prefix + ':')) continue;
+        const entry = local.byId.get(id);
+        if (entry && (!args.style || entry.style === args.style)) {
+          results.set(id, { id, style: entry.style, license: entry.license, svg: buildSvg(entry, args.size) });
+        } else if (!entry && !args.style) remote.push(id);
+      }
+      if (remote.length) {
+        const { found } = await resolveIcons(remote, args.size, signal);
+        for (const [id, svg] of found) results.set(id, { id, svg });
+      }
+      const missing = list.filter(id => !results.has(id));
+      return { icons: list.filter(id => results.has(id)).map(id => results.get(id)!), ...(missing.length ? { missing } : {}) };
     }
     const query = args.query?.trim();
     if (!query) throw Error('Provide either query or icons');
-    const prefix = args.prefix?.trim().toLowerCase();
-    if (prefix && !PREFIX_RE.test(prefix)) throw Error(`Invalid icon prefix: ${args.prefix}`);
     const limit = Math.max(1, Math.min(30, args.limit ?? 8));
+    const includeSvg = args.includeSvg ?? (limit <= 12);
+    // Remote packs lack verified style metadata, so a style lock always stays local.
+    if (!prefix || local.prefixes.has(prefix) || args.style) {
+      const { hits, ...summary } = local.search(query, args.style ?? (prefix ? undefined : 'outline'), prefix, limit);
+      const icons = hits.map((icon, i) => ({
+        id: icon.id, style: icon.style, license: icon.license,
+        ...(includeSvg && i < 12 ? { svg: buildSvg(icon, args.size) } : {}),
+      }));
+      return { ...summary, icons };
+    }
     const cacheKey = `${query}\0${prefix ?? ''}\0${limit}`;
     let search = searchCache.get(cacheKey);
     if (!search || Date.now() - search.at > 10 * 60_000) {
       const params = new URLSearchParams({ query, limit: String(limit) });
       if (prefix) params.set('prefixes', prefix);
       const raw = await fetchJson<{ icons?: string[]; total?: number }>(`${ICONIFY_API}/search?${params}`, signal);
-      search = { at: Date.now(), total: typeof raw.total === 'number' ? raw.total : (raw.icons?.length ?? 0), icons: Array.isArray(raw.icons) ? raw.icons.filter(i => typeof i === 'string').slice(0, limit) : [] };
+      search = { at: Date.now(), total: typeof raw.total === 'number' ? raw.total : (raw.icons?.length ?? 0), icons: Array.isArray(raw.icons) ? raw.icons.filter(i => typeof i === 'string' && i.startsWith(prefix + ':') && ICON_ID.test(i)).slice(0, limit) : [] };
       searchCache.set(cacheKey, search);
       if (searchCache.size > 200) searchCache.delete(searchCache.keys().next().value!);
     }
-    const includeSvg = args.includeSvg ?? (limit <= 12);
     if (!includeSvg || !search.icons.length) {
       return { total: search.total, icons: search.icons.map(id => ({ id })) };
     }

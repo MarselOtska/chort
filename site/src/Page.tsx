@@ -12,6 +12,8 @@ import { Hero } from './Hero.tsx';
 import { Workbench } from './Workbench.tsx';
 import { AgentsChapter, ThemesChapter } from './Chapters.tsx';
 import { Profile } from './Profile.tsx';
+import { Proof } from './Proof.tsx';
+import { faq } from './faq.ts';
 import { AgentRail, GitHubMark } from './ui.tsx';
 import './site.css';
 
@@ -37,7 +39,9 @@ export function Page() {
         <Workbench />
         <AgentsChapter />
         <ThemesChapter />
+        <Proof />
         <Why />
+        <Faq />
         <Close />
       </main>
       <Footer home />
@@ -68,6 +72,15 @@ function Why() {
     <ul className="pains">
       {annoyances.map(row => <li key={row.old}><s>{row.old}</s><ArrowRight size={16} aria-hidden /><span>{row.now}</span></li>)}
     </ul>
+  </section>;
+}
+
+function Faq() {
+  return <section className="why" data-land data-reveal>
+    <h2>Questions</h2>
+    <dl className="faq">
+      {faq.map(item => <div key={item.q}><dt>{item.q}</dt><dd>{item.a}</dd></div>)}
+    </dl>
   </section>;
 }
 

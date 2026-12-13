@@ -6,7 +6,7 @@ import { createAssets } from './assets.ts';
 import { applyOperation, unknownNode } from './doc/ops.ts';
 import { pixelDiffPng, summarizeDocDiff } from './doc/diff.ts';
 import { parseOperation } from './doc/parse.ts';
-import { buildHandoff, handoffAssetReader, writeHandoff } from './handoff.ts';
+import { buildHandoff, captureReference, handoffAssetReader, writeHandoff, type DocCapturer } from './handoff.ts';
 import { createFiles } from './workspace/files.ts';
 import { createOpenDocuments } from './workspace/open.ts';
 import type { ExportFormat } from './export.ts';
@@ -30,7 +30,6 @@ import { isCodePath } from '../shared/document-path.ts';
 import { stripDocumentSuffix } from '../shared/document-path.ts';
 const humanActor: Actor = { kind: 'human', id: 'local', name: 'You' };
 type Sanitizer = (file: string, items: { id: string; text?: string; svg?: string }[]) => Promise<Record<string, { text?: string; svg?: string }>>;
-type DocCapturer = (file: string, doc: Doc, nodeId: string, scale?: number) => Promise<{ bytes: Uint8Array; mime: string; width: number; height: number }>;
 type Deps = { code?: ReturnType<typeof createCode>; events?: ReturnType<typeof createEvents>; root: string; port: number; version?: string; system?: SystemInfo; files: ReturnType<typeof createFiles>; open: ReturnType<typeof createOpenDocuments>; agents: ReturnType<typeof createAgents>; fonts?: { list: () => Promise<unknown>; info: (family: string) => Promise<unknown> }; exporter?: { render: (file: string, nodeId: string, format: ExportFormat, scale: number, seconds?: number, options?: { state?: string; theme?: string }) => Promise<{ bytes: Uint8Array; mime: string }> }; importer?: ReturnType<typeof createImporter>; sanitize?: Sanitizer; captureDoc?: DocCapturer; assets?: ReturnType<typeof createAssets>; turns?: Pick<ReturnType<typeof createTurns>, 'noteCommit'> };
 
 export function createApi(deps: Deps) {
@@ -254,7 +253,7 @@ export function createApi(deps: Deps) {
         const doc = (await deps.open.get(file)).store.snapshot();
         const entries = Object.entries(doc.tokens);
         if (format === 'json') return { body: { tokens: doc.tokens, tokenMeta: doc.tokenMeta, ...(doc.themes ? { themes: doc.themes } : {}) } };
-        if (format === 'css') return { body: { css: [`:root {\n${entries.map(([k, v]) => `  ${k}: ${v};`).join('\n')}\n}`, ...formatThemeBlocksCss(doc.themes)].join('\n\n') } };
+        if (format === 'css') return { body: { css: [`:root {\n${entries.map(([k, v]) => `  ${k}: ${v};`).join('\n')}\n}`, ...formatThemeBlocksCss(doc.themes, undefined, { entries })].join('\n\n') } };
         if (format === 'shadcn') return { body: { css: formatShadcnTokensCss(entries, doc.tokenMeta, entries, doc.themes).css } };
         return { body: { css: formatTailwindTokensCss(entries, doc.tokenMeta, entries, doc.themes).css } };
       }
@@ -361,14 +360,10 @@ export function createApi(deps: Deps) {
         walk(node);
         const items = subtree.filter(item => item.type === 'text' || item.type === 'svg').map(item => ({ id: item.id, ...(item.type === 'text' ? { text: item.text ?? '' } : { svg: item.svg ?? '' }) }));
         const sanitized = items.length ? (deps.sanitize ? await deps.sanitize(file, items) : Object.fromEntries(items.map(item => [item.id, 'text' in item ? { text: item.text } : { svg: item.svg }]))) : {};
-        const jsx = getJsx(doc, nodeId, sanitized, { includeNodeIds: true, includeRootPositioning: false, format: 'inline-styles', pretty: true });
-        let screenshot: Uint8Array | string = 'no renderer was available';
-        if (deps.exporter) {
-          try { screenshot = (await deps.exporter.render(file, nodeId, 'png', 1)).bytes; }
-          catch (error) { screenshot = `capture failed (${(error as Error).message})`; }
-        }
+        const jsx = getJsx(doc, nodeId, sanitized, { includeNodeIds: true, includeTokens: false, includeRootPositioning: false, format: 'inline-styles', pretty: true });
+        const captured = await captureReference(deps, file, doc, nodeId, entry.store.snapshot);
         const built = await buildHandoff({
-          doc, nodeId, file: stripDocumentSuffix(file), fileId: file, rev, jsx, exportedAt: new Date().toISOString(), screenshot,
+          doc, nodeId, file: stripDocumentSuffix(file), fileId: file, rev, jsx, exportedAt: new Date().toISOString(), ...captured,
           readAsset: handoffAssetReader(assets, fileDir),
           fontSource: deps.fonts ? family => deps.fonts!.info(family).then(info => (info as { source?: string })?.source, () => undefined) : undefined,
         });

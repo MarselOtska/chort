@@ -70,10 +70,6 @@ function inspectBoard(): Finding[] {
     const ch = [r, g, b].map(c => c / 255).map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
     return ch[0]*0.2126 + ch[1]*0.7152 + ch[2]*0.0722;
   };
-  const blend = (fg: [number, number, number, number], bg: [number, number, number]): [number, number, number] => {
-    const a = fg[3];
-    return [fg[0]*a + bg[0]*(1-a), fg[1]*a + bg[1]*(1-a), fg[2]*a + bg[2]*(1-a)];
-  };
   const hasVisibleBox = (st: CSSStyleDeclaration) => {
     const bg = toRgba(st.backgroundColor);
     const hasBg = !!(bg && bg[3] >= 0.05) || (st.backgroundImage && st.backgroundImage !== 'none');
@@ -271,23 +267,25 @@ function inspectBoard(): Finding[] {
     if (!flaggedOffToken && !onToken(fgRgba)) {
       add('off-token-color', el, true);
     }
-    let opacity = 1, hasImageBg = false;
-    const layers: [number, number, number, number][] = [];
+    // Composite premultiplied text and background pixels through each opacity group.
+    const ink = fgRgba.slice(0, 3).map(c => c * fgRgba[3]);
+    ink.push(fgRgba[3]);
+    const paper = [0, 0, 0, 0];
+    let hasImageBg = false;
     for (let p: Element | null = el; p; p = p.parentElement) {
       const ps = getSt(p);
-      opacity *= parseFloat(ps.opacity || '1');
-      if (ps.backgroundImage && ps.backgroundImage !== 'none') { hasImageBg = true; break; }
-      const bg = toRgba(ps.backgroundColor);
-      if (bg && bg[3] > 0) {
-        layers.push(bg);
-        if (bg[3] >= 0.995) break;
+      if (paper[3] < 1 && ps.backgroundImage && ps.backgroundImage !== 'none') { hasImageBg = true; break; }
+      const opacity = parseFloat(ps.opacity || '1');
+      const bg = toRgba(ps.backgroundColor) ?? [0, 0, 0, 0];
+      for (const pixel of [ink, paper]) {
+        const weight = (1 - pixel[3]) * bg[3];
+        for (let i = 0; i < 3; i++) pixel[i] = (pixel[i] + weight * bg[i]) * opacity;
+        pixel[3] = (pixel[3] + weight) * opacity;
       }
     }
-    if (opacity < 0.05 || hasImageBg || !layers.length) continue;
-    let bgRgb: [number, number, number] = [255, 255, 255];
-    for (let i = layers.length - 1; i >= 0; i--) bgRgb = blend(layers[i], bgRgb);
-    const fgRgb = fgRgba[3] < 0.995 ? blend(fgRgba, bgRgb) : [fgRgba[0], fgRgba[1], fgRgba[2]] as [number, number, number];
-    const fgLum = luminance(fgRgb[0], fgRgb[1], fgRgb[2]), bgLum = luminance(bgRgb[0], bgRgb[1], bgRgb[2]);
+    if (hasImageBg || !paper[3]) continue;
+    const onWhite = (pixel: number[]) => luminance(pixel[0] + 255 * (1 - pixel[3]), pixel[1] + 255 * (1 - pixel[3]), pixel[2] + 255 * (1 - pixel[3]));
+    const fgLum = onWhite(ink), bgLum = onWhite(paper);
     const fontSize = parseFloat(style.fontSize), isLarge = fontSize >= 24 || (fontSize >= 18.66 && Number(style.fontWeight) >= 700);
     if ((Math.max(fgLum, bgLum) + 0.05) / (Math.min(fgLum, bgLum) + 0.05) < (isLarge ? 3 : 4.5)) add('text-contrast', el, true);
   }

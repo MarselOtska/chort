@@ -4,7 +4,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { dirname, posix } from 'node:path';
 import type { LayerViolation, Manifest, SystemItemUsage, SystemUsage, UnregisteredRepeat } from '../../shared/code.ts';
 import { localFile } from './manifest.ts';
-import { sourceFiles } from './source.ts';
+import { sourceFiles, tokenSources } from './source.ts';
 
 const require = createRequire(import.meta.url);
 const CODE_EXT = /\.(?:[cm]?[jt]sx?)$/;
@@ -196,7 +196,8 @@ async function importGraph(root: string) {
 
 // Files a linked repo's boards and system items actually reach (plus tokens.css); the rest of the app is not ours to lint.
 function scopeOf(manifest: Manifest, fileSet: Set<string>, importsOf: Map<string, Set<string>>) {
-  const scope = new Set<string>(fileSet.has('tokens.css') ? ['tokens.css'] : []);
+  const sheet = tokenSources.find(name => fileSet.has(name));
+  const scope = new Set<string>(sheet ? [sheet] : []);
   const items = [...manifest.boards, ...manifest.system?.elements ?? [], ...manifest.system?.components ?? []];
   for (const start of items.flatMap(item => [item.module, ...'source' in item && item.source ? [item.source] : []])) {
     if (fileSet.has(start) && !scope.has(start)) for (const f of reachable(start, importsOf)) scope.add(f);

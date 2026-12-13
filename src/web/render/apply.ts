@@ -1,6 +1,7 @@
 import type { Doc, Node, Patch } from '../../shared/types.ts';
 import type { MountOptions } from '../../shared/worker.ts';
 import { safeCssValue, safeInline, safeSvg } from '../worker/normalize.ts';
+import { themeDeclarations } from '../../shared/tokens.ts';
 import { ShaderPainter } from './shaders.ts';
 import { shownState, stateStyles } from '../../shared/states.ts';
 
@@ -223,7 +224,7 @@ export class Renderer {
     el.style.cssText = '';
     const activeTheme = this.themePreview?.root === node.id ? this.themePreview.name : node.theme;
     if (activeTheme && this.doc.themes?.[activeTheme]) {
-      for (const [name, value] of Object.entries(this.doc.themes[activeTheme])) if (/^--[a-z][\w-]*$/i.test(name) && safeCssValue(value)) el.style.setProperty(name, value);
+      for (const [name, value] of Object.entries(themeDeclarations(Object.entries(this.doc.tokens), this.doc.themes[activeTheme]))) if (/^--[a-z][\w-]*$/i.test(name) && safeCssValue(value)) el.style.setProperty(name, value);
     } else if (this.themePreview?.root === node.id && this.themePreview.name === undefined) {
       // Explicit preview of "default" overrides an inherited/authored theme on this node.
       for (const [name, value] of Object.entries(this.doc.tokens ?? {})) if (/^--[a-z][\w-]*$/i.test(name) && safeCssValue(value)) el.style.setProperty(name, value);
@@ -287,7 +288,7 @@ export class Renderer {
       const src = node.src && /^(?:assets\/|\/assets\/)/.test(node.src) && !node.src.includes('..') ? this.assetUrl(node.src) : '';
       if ((el.getAttribute('src') ?? '') !== src) { if (src) el.src = src; else el.removeAttribute('src'); }
       el.decoding = 'async';
-      el.alt = node.alt ?? node.name;
+      el.alt = node.alt ?? (src ? node.name : '');
     }
     if (node.type === 'video' && el instanceof HTMLVideoElement) {
       const src = node.src && /^(?:assets\/|\/assets\/)/.test(node.src) && !node.src.includes('..') ? this.assetUrl(node.src) : '';

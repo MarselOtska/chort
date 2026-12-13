@@ -188,7 +188,7 @@ export function boardBridge(parentOrigin: string, mountId: string) {
     const literalHash = full ? node.getAttribute('data-chort-literal') : null;
     const content = full && child ? {value:rawText,expression:node.getAttribute('data-chort-expression')} : undefined;
     const editable = full ? !!literalHash && !!child && rawText.length <= 16000 : undefined;
-    return { source, content, ...(full ? { editable, hash: literalHash ?? undefined } : {}), instanceHint: Array.prototype.indexOf.call(instances(source),node), rect: box(node), styles, tokens };
+    return { source, content, ...(full ? { editable, hash: literalHash ?? node.getAttribute('data-chort-hash') ?? undefined } : {}), instanceHint: Array.prototype.indexOf.call(instances(source),node), rect: box(node), styles, tokens };
   };
   let anchors: {source:string;instanceHint:number}[] = [];
   const positions = () => send('positions', { nodes: anchors.flatMap(a => {
@@ -279,7 +279,7 @@ export function boardBridge(parentOrigin: string, mountId: string) {
       const method = (e as SubmitEvent).submitter?.getAttribute('formmethod') ?? (e.target as HTMLFormElement | null)?.getAttribute?.('method');
       if (!design && !e.defaultPrevented && method?.toLowerCase() !== 'dialog') e.preventDefault();
     });
-    new MutationObserver(schedule).observe(document.body,{ childList:true, subtree:true, characterData:true, attributes:true, attributeFilter:['data-chort-src','aria-label','class','style','open'] });
+    new MutationObserver(schedule).observe(document.body,{ childList:true, subtree:true, characterData:true, attributes:true, attributeFilter:['data-chort-src','data-chort-hash','data-chort-literal','aria-label','class','style','open'] });
     new MutationObserver(schedule).observe(document.head,{subtree:true,childList:true,characterData:true});
     new ResizeObserver(schedule).observe(document.body);
     addEventListener('scroll',schedule,true);
@@ -343,7 +343,7 @@ export function boardBridge(parentOrigin: string, mountId: string) {
         else {
           const hash = target.getAttribute('data-chort-literal'), text = target.textContent ?? '';
           const editable = !!hash && target.childNodes.length === 1 && target.firstChild?.nodeType === Node.TEXT_NODE && !!text.trim() && text.length <= 16000;
-          send('dblclick',{ ...pick, text:text.slice(0,16000), editable, hash });
+          send('dblclick',{ ...pick, text:text.slice(0,16000), editable });
         }
       }
     }, true);

@@ -1,14 +1,14 @@
 ---
-title: "Pencil.dev alternatives: chort, Paper, Penpot, Figma"
-description: "Pencil.dev alternatives compared on price, platform and agent access: chort ($0, macOS), Paper, Penpot and Figma, plus when to stay with pen.dev."
+title: "pen.dev (formerly Pencil.dev) alternatives: chort, Paper, Penpot, Figma"
+description: "pen.dev (formerly Pencil.dev) alternatives compared on price, platform and agent access: chort ($0, macOS), Paper, Penpot and Figma, plus when to stay with pen.dev."
 imageAlt: "chort: Agents draw. You direct. Design canvas for AI agents"
-h1: "Pencil.dev alternatives for designing with an agent"
-crumb: { href: "/guides", label: "Alternatives", current: "Pencil alternatives" }
-updated: "2026-11-27"
-list: { title: "Pencil.dev alternatives for designing with an agent", description: "Pencil.dev alternatives compared on price, platform and agent access: chort ($0, macOS), Paper, Penpot and Figma, plus when to stay with pen.dev.", order: 1 }
+h1: "pen.dev (formerly Pencil.dev) alternatives for designing with an agent"
+crumb: { href: "/guides", label: "Alternatives", current: "pen.dev alternatives" }
+updated: "2026-12-10"
+list: { title: "pen.dev (formerly Pencil.dev) alternatives for designing with an agent", description: "pen.dev (formerly Pencil.dev) alternatives compared on price, platform and agent access: chort ($0, macOS), Paper, Penpot and Figma, plus when to stay with pen.dev.", order: 1 }
 moreTitle: "More guides"
-more: ["/alternatives/figma", "/guides/figma-mcp-vs-agent-design-canvas", "/guides/paper-vs-pencil-vs-onlook"]
-jsonld: {"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Pencil.dev alternatives for designing with an agent", "description": "Pencil.dev alternatives compared on price, platform and agent access: chort ($0, macOS), Paper, Penpot and Figma, plus when to stay with pen.dev.", "datePublished": "2026-11-16", "dateModified": "2026-11-27", "mainEntityOfPage": "https://chort.design/alternatives/pencil", "inLanguage": "en", "author": {"@type": "Person", "@id": "https://www.wikidata.org/entity/Q138828544", "name": "Dmitry (Dee) Kargaev", "alternateName": "Dee", "url": "https://www.deeflect.com", "sameAs": ["https://www.wikidata.org/entity/Q138828544", "https://www.deeflect.com", "https://x.com/deeflectcom", "https://github.com/deeflect", "https://www.linkedin.com/in/dkargaev", "https://www.youtube.com/@deeflectcom", "https://bsky.app/profile/deeflect.bsky.social"]}, "publisher": {"@type": "Organization", "name": "chort", "url": "https://chort.design/"}}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Alternatives", "item": "https://chort.design/guides"}, {"@type": "ListItem", "position": 2, "name": "Pencil alternatives", "item": "https://chort.design/alternatives/pencil"}]}]}
+more: ["/alternatives/onlook", "/alternatives/figma", "/guides/figma-mcp-vs-agent-design-canvas", "/guides/paper-vs-pencil-vs-onlook"]
+jsonld: {"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "pen.dev (formerly Pencil.dev) alternatives for designing with an agent", "description": "pen.dev (formerly Pencil.dev) alternatives compared on price, platform and agent access: chort ($0, macOS), Paper, Penpot and Figma, plus when to stay with pen.dev.", "datePublished": "2026-11-16", "dateModified": "2026-12-10", "mainEntityOfPage": "https://chort.design/alternatives/pencil", "inLanguage": "en", "author": {"@type": "Person", "@id": "https://www.wikidata.org/entity/Q138828544", "name": "Dmitry (Dee) Kargaev", "alternateName": "Dee", "url": "https://www.deeflect.com", "sameAs": ["https://www.wikidata.org/entity/Q138828544", "https://www.deeflect.com", "https://x.com/deeflectcom", "https://github.com/deeflect", "https://www.linkedin.com/in/dkargaev", "https://www.youtube.com/@deeflectcom", "https://bsky.app/profile/deeflect.bsky.social"]}, "publisher": {"@type": "Organization", "name": "chort", "url": "https://chort.design/"}}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Alternatives", "item": "https://chort.design/guides"}, {"@type": "ListItem", "position": 2, "name": "pen.dev alternatives", "item": "https://chort.design/alternatives/pencil"}]}]}
 ---
 
 [chort](https://chort.design) is a macOS design canvas for coding agents: Claude Code, Codex and any MCP agent draw on it in real HTML and CSS, and you direct, for \$0. This page is written by chort's maker. Take Penpot, open source with an MCP server, for the browser; Paper for real-time multiplayer; pen.dev for an IDE extension or Linux.
@@ -19,7 +19,7 @@ pen.dev is the current name of Pencil, the design canvas from pencil.dev. A page
 
 Designs are .pen files, a JSON-based format kept in git beside your code, with a published schema. Agents connect through a local MCP server, and the official docs say design files stay on your machine.
 
-## Alternatives to Pencil.dev for agent design
+## Alternatives to pen.dev for agent design
 
 ### chort
 
@@ -51,7 +51,7 @@ Components have one main component, and every instance follows it. The tools are
 
 The full tool list costs about 6k tokens of the agent's context. It was cut down from 75,953 agent calls in the maker's own design sessions with similar MCP tools.
 
-## Pencil.dev alternatives compared
+## pen.dev alternatives compared
 
 Prices and features for the other products come from third-party pages dated 21 July 2026 to 16 November 2026.
 

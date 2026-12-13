@@ -5,11 +5,12 @@ import { join } from 'node:path';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { createApplication } from '../src/core/main.ts';
-import { attributeSource, digest, editStyle, editText, editToken } from '../src/core/code/source.ts';
+import { attributeSource, digest, editStyle, editText, editToken, readTokens } from '../src/core/code/source.ts';
 import { lintManifest, lintProjectArchitecture, lintSource, lintSystemGraph, projectRevision, sortLintIssues } from '../src/core/code/check.ts';
 import { analyzeSystemUsage } from '../src/core/code/graph.ts';
 import { promoteToCode } from '../src/core/code/promote.ts';
 import { frameTarget } from '../src/core/code/frame.ts';
+import { boardBridge } from '../src/core/code/bridge.ts';
 import { identity, readManifest } from '../src/core/code/manifest.ts';
 import { guard } from '../src/core/http.ts';
 
@@ -309,7 +310,7 @@ it('emits Code edits for chort wait, finds workspace-wide Code comments, compact
     await expect(service.call('capture', { file, boardId: 'welcome', state: 'nope' })).rejects.toThrow('Unknown board state "nope". Available: hover');
     await expect(service.call('capture', { file, boardId: 'welcome', maxLongEdge: 10 })).rejects.toThrow();
     const source = 'boards/welcome.board.tsx:10:5';
-    await service.call('style', { file, source, prop: 'color', value: 'var(--color-primary)' });
+    await service.call('style', { file, source, hash: digest(await readFile(join(dir, 'boards/welcome.board.tsx'))), prop: 'color', value: 'var(--color-primary)' });
     expect(edits).toEqual([{ file, kind: 'style', at: expect.any(String) }]);
   } finally { await service.close(); }
 });
@@ -888,4 +889,42 @@ it('edits non-Tailwind className elements through inline style', async () => {
   await writeFile(join(root, 'c.tsx'), 'export const C = () => <div className="card">x</div>;\n');
   expect((await editStyle(root, 'c.tsx:1:24', { prop: 'padding', value: '16px' })).conflict).toBe(false);
   expect(await readFile(join(root, 'c.tsx'), 'utf8')).toContain('<div className="card" style={{ padding: "16px" }}>');
+});
+
+it('keeps a pick bound to the rendered source and never styles a replacement at the same coordinates', async () => {
+  const file = await create(), source = 'Panel.tsx:1:15', path = join(root, file, 'Panel.tsx');
+  const before = 'const panel = <button>Save</button>', after = before.replace('Save', 'Delete');
+  await writeFile(path, before);
+  await call('trust', { file });
+  const rect = { x: 1, y: 2, width: 50, height: 28 };
+  await call('selection', { file, boardId: 'welcome', source, rect, hash: digest(before) });
+  expect(await call('selection', { file })).toMatchObject({ rect, hash: digest(before) });
+  await writeFile(path, after);
+  expect(await call('selection', { file })).toBeNull();
+  const change = { file, source, prop: 'width', value: '50px' };
+  expect(await call('style', { ...change, hash: digest(before) })).toEqual({ conflict: true });
+  expect(await call('style', change)).toEqual({ conflict: true });
+  expect(await readFile(path, 'utf8')).toBe(after);
+  expect(attributeSource('Panel.tsx', 'const panel = <div />').code).toContain('data-chort-hash=');
+  expect(boardBridge.toString()).toMatch(/attributeFilter:\s*\[[^\]]*["']data-chort-hash["'][^\]]*["']data-chort-literal["']/);
+});
+
+it('discovers linked tokens, binds edits to the selected theme and rejects a changed stylesheet', async () => {
+  const file = join(root,'src/app/globals.css');
+  await mkdir(join(root,'src/app'),{recursive:true});
+  const css = '@layer base { :root { --layer-ink: #234 } } :root { --ink: #123 } @media (prefers-color-scheme: dark) { :root { --ink: #010 } @layer base { :root { --ink: #222 } } } [data-theme="dark"], .dark { --ink: #fff } [data-theme="sand"] { --ink: #654 } .card { --ink: #777 }';
+  await writeFile(file, css);
+  const theme = await readTokens(root);
+  expect(theme).toMatchObject({source:'src/app/globals.css',tokens:[{name:'--layer-ink',value:'#234'},{name:'--ink',value:'#123'},{theme:'dark',value:'#fff'},{theme:'sand',value:'#654'}]});
+  const baseEdit = await editToken(root,'--ink','#456',theme.hash,'');
+  expect(baseEdit.conflict).toBe(false);
+  expect(await readFile(file,'utf8')).toBe(css.replace('#123','#456'));
+  expect(await editToken(root,'--ink','#123',baseEdit.hash,'')).toMatchObject({conflict:false,hash:theme.hash});
+  const result = await editToken(root,'--ink','#eee',theme.hash,'dark');
+  expect(await readFile(file,'utf8')).toBe(css.replace('#fff','#eee'));
+  expect(result.hash).toBe((await readTokens(root)).hash);
+  expect(await editToken(root,'--ink','#fff',result.hash,'dark')).toMatchObject({conflict:false,hash:theme.hash});
+  await writeFile(join(root,'tokens.css'),css);
+  expect(await editToken(root,'--ink','#000',theme.hash,'sand')).toEqual({conflict:true});
+  expect(await readFile(join(root,'tokens.css'),'utf8')).toBe(css);
 });

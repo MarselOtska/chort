@@ -4,7 +4,7 @@ import { gotoWorker, launchBrowser } from './browser.ts';
 import { captureUrl, digestPage, snapshotPage } from './snapshot.ts';
 import { BROWSER_RECYCLE_CAPTURES } from '../../shared/config.ts';
 import { fontKey } from '../../shared/font-family.ts';
-import { isBoundary } from '../../shared/states.ts';
+import { isBoundary, mainOf, statesOf } from '../../shared/states.ts';
 import { checkVideo, encodeVideo, VIDEO_FPS, type VideoFormat } from '../export.ts';
 
 type Page = Awaited<ReturnType<Awaited<ReturnType<typeof launchBrowser>>['newPage']>>;
@@ -12,9 +12,14 @@ type CaptureOptions = { maxLongEdge?: number; maxAspect?: number; region?: { x: 
 // The fonts a page needs change only with added nodes, tokens, or a node's fontKey fields; a resize, reorder or colour change keeps them.
 export const fontsMayChange = (previous: Doc, next: Doc, patches: Patch[]) => patches.some(({ op, path }) => !path.length || path[0] === 'tokens' || path[0] === 'themes' || path[0] === 'nodes' && (path.length < 3 ? op !== 'remove' : fontKey(previous.nodes[path[1]]) !== fontKey(next.nodes[path[1]])));
 
-function stateBoundary(doc: Doc, nodeId: string): string {
-  for (let at = doc.nodes[nodeId]; at; at = doc.nodes[at.parent]) if (isBoundary(doc.nodes, at)) return at.id;
-  return nodeId;
+function stateBoundary(doc: Doc, nodeId: string, state?: string): string {
+  let at = doc.nodes[nodeId];
+  while (at && !isBoundary(doc.nodes, at)) at = doc.nodes[at.parent];
+  if (state) {
+    const main = at?.component ? at : at && mainOf(doc.nodes, at);
+    if (!main || !statesOf(doc.nodes, main.id).includes(state)) throw Error(`Unknown state: ${state} for ${nodeId}`);
+  }
+  return at?.id ?? nodeId;
 }
 
 export function createWorkerManager(deps: { baseUrl: string; launch?: typeof launchBrowser; assetPrefix?: (file: string) => string; ensureFonts?: (fonts: { family: string; weight: number }[]) => Promise<string> }) {
@@ -64,33 +69,36 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
     return updated;
   }
   async function preparePage(target: Page, nodeId: string, scale: number) {
-    await target.evaluate(async id => {
+    const missingMedia = await target.evaluate(async id => {
       await document.fonts.ready;
-      const images = [...document.querySelectorAll('[data-artboard-id]')].flatMap(host => [...(host.shadowRoot?.querySelectorAll('img') ?? [])]);
+      const root = [...document.querySelectorAll('[data-artboard-id]')].map(host => host.shadowRoot?.querySelector(`[data-node-id="${CSS.escape(id)}"]`)).find(Boolean);
+      if (!root) return [];
+      const media = [root, ...root.querySelectorAll('img,video')];
+      const images = media.filter(el => el instanceof HTMLImageElement);
       await Promise.all(images.map(image => image.decode().catch(() => {})));
       // A video paints nothing until it has a frame (readyState 2); capped so a broken file cannot hang an export.
-      const root = [...document.querySelectorAll('[data-artboard-id]')].map(host => host.shadowRoot?.querySelector(`[data-node-id="${CSS.escape(id)}"]`)).find(Boolean);
-      const videos = root ? [root, ...root.querySelectorAll('video')].filter((el): el is HTMLVideoElement => el instanceof HTMLVideoElement && Boolean(el.getAttribute('src'))) : [];
+      const videos = media.filter(el => el instanceof HTMLVideoElement);
       const deadline = Date.now() + 5_000;
-      while (Date.now() < deadline && videos.some(video => !video.error && (video.readyState < 2 || video.seeking))) await new Promise(done => setTimeout(done, 50));
+      while (Date.now() < deadline && videos.some(video => video.getAttribute('src') && !video.error && (video.readyState < 2 || video.seeking))) await new Promise(done => setTimeout(done, 50));
       if (videos.length) await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+      return [...images.filter(image => !image.naturalWidth), ...videos.filter(video => video.error || video.readyState < 2)]
+        .filter(el => el.checkVisibility({ visibilityProperty: true })).map(el => el.dataset.nodeId!);
     }, nodeId);
     // Shaders draw at the export scale (time 0 unless setTime froze another) before the screenshot.
     const fallback = await target.evaluate((ratio, id) => window.chortWorker.drawShaders(ratio, id), scale, nodeId);
     const box = await target.evaluate(id => window.chortWorker.rect(id), nodeId);
     if (!box || box.width <= 0 || box.height <= 0) throw Error('Node has no rendered box');
-    return { box, fallback };
+    return { box, fallback, missingMedia };
   }
-  // Every page mounts into one world, so boards on other pages at the same spot would paint into the clip.
+  // Other artboards can overlap the target even on the same page.
   async function isolatePage(target: Page, doc: Doc, nodeId: string) {
     let node = doc.nodes[nodeId];
     while (node && doc.nodes[node.parent]) node = doc.nodes[node.parent];
     if (!node) return;
-    const keep = Object.values(doc.nodes).filter(other => other.parent === node!.parent).map(other => other.id);
-    await target.evaluate(keep => { for (const host of document.querySelectorAll<HTMLElement>('[data-artboard-id]')) host.hidden = !keep.includes(host.dataset.artboardId!); }, keep);
+    await target.evaluate(keep => { for (const host of document.querySelectorAll<HTMLElement>('[data-artboard-id]')) host.hidden = host.dataset.artboardId !== keep; }, node.id);
   }
   const revealPage = (target: Page) => target.evaluate(() => { for (const host of document.querySelectorAll<HTMLElement>('[data-artboard-id]')) host.hidden = false; }).catch(() => { /* page closed or crashed */ });
-  async function shootBox(target: Page, box: Box, format: 'png' | 'jpg' | 'webp', scale: number, options: CaptureOptions, quality?: number) {
+  function captureClip(box: Box, options: CaptureOptions) {
     let clip = box;
     if (options.region) {
       const region = options.region;
@@ -101,6 +109,10 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
       clip = { x: box.x + left, y: box.y + top, width: right - left, height: bottom - top };
     }
     if (options.maxAspect) clip = { ...clip, height: Math.min(clip.height, clip.width * options.maxAspect) }; // top of a tall board
+    return clip;
+  }
+  async function shootBox(target: Page, box: Box, format: 'png' | 'jpg' | 'webp', scale: number, options: CaptureOptions, quality?: number) {
+    const clip = captureClip(box, options);
     const ratio = options.maxLongEdge ? Math.min(scale, options.maxLongEdge / Math.max(clip.width, clip.height)) : scale;
     return new Uint8Array(await target.screenshot({ type: format === 'jpg' ? 'jpeg' : format, quality, clip: { ...clip, scale: ratio }, captureBeyondViewport: true }));
   }
@@ -284,13 +296,16 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
           return target.evaluate((nodeId, fitAxes) => window.chortWorker.measureContent(nodeId, fitAxes), id, axes);
         });
       },
-      async captureSheet(nodeId: string, format: 'png' | 'jpg' | 'webp', scale = 1, entries: { label: string; state?: string; theme?: string }[], options: { maxLongEdge?: number } = {}): Promise<{ bytes: Uint8Array; mime: string; width: number; height: number }> {
+      async captureSheet(nodeId: string, format: 'png' | 'jpg' | 'webp', scale = 1, entries: { label: string; state?: string; theme?: string }[], options: Pick<CaptureOptions, 'maxLongEdge' | 'region' | 'maxAspect'> = {}): Promise<{ bytes: Uint8Array; mime: string; width: number; height: number; missingMedia?: string[] }> {
         return withOp(async () => {
           if (!entries.length) throw Error('Contact sheet needs at least one state or theme');
+          const missingMedia = new Set<string>();
           const tiles: { label: string; data: string; width: number; height: number }[] = [];
+          const tileOptions = { ...(options.region ? { region: options.region } : {}), ...(options.maxAspect ? { maxAspect: options.maxAspect } : {}) };
           for (const entry of entries) {
-            const shot = await stage.capture(nodeId, 'png', scale, { ...(entry.state !== undefined ? { state: entry.state } : {}), ...(entry.theme !== undefined ? { theme: entry.theme } : {}) });
-            const box = shot.box;
+            const shot = await stage.capture(nodeId, 'png', scale, { ...tileOptions, ...(entry.state !== undefined ? { state: entry.state } : {}), ...(entry.theme !== undefined ? { theme: entry.theme } : {}) });
+            for (const id of shot.missingMedia ?? []) missingMedia.add(id);
+            const box = shot.box && captureClip(shot.box, tileOptions);
             if (!box || box.width <= 0 || box.height <= 0) throw Error('Node has no rendered box');
             tiles.push({ label: entry.label, data: Buffer.from(shot.bytes).toString('base64'), width: Math.max(1, Math.round(box.width)), height: Math.max(1, Math.round(box.height)) });
           }
@@ -318,7 +333,7 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
             await sheet.setViewport({ width: 1600, height: 1200, deviceScaleFactor: ratio });
             const bytes = new Uint8Array(await sheet.screenshot({ type: format === 'jpg' ? 'jpeg' : format, clip: { ...rect, scale: 1 }, captureBeyondViewport: true }));
             captureCount++;
-            return { bytes, mime: format === 'jpg' ? 'image/jpeg' : `image/${format}`, width: Math.round(rect.width * ratio), height: Math.round(rect.height * ratio) };
+            return { bytes, mime: format === 'jpg' ? 'image/jpeg' : `image/${format}`, width: Math.round(rect.width * ratio), height: Math.round(rect.height * ratio), ...(missingMedia.size ? { missingMedia: [...missingMedia] } : {}) };
           } finally { await sheet.close(); }
         });
       },
@@ -340,7 +355,7 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
         });
       },
       async interrupt() { const stale = page; page = undefined; try { await stale?.close(); } catch { /* canceled or crashed page */ } },
-      async capture(nodeId: string, format: 'png' | 'jpg' | 'webp' | 'pdf' | 'svg', scale = 1, options: CaptureOptions = {}): Promise<{ bytes: Uint8Array; mime: string; box?: Box; fallback?: string[] }> {
+      async capture(nodeId: string, format: 'png' | 'jpg' | 'webp' | 'pdf' | 'svg', scale = 1, options: CaptureOptions = {}): Promise<{ bytes: Uint8Array; mime: string; box?: Box; fallback?: string[]; missingMedia?: string[] }> {
         return run(async target => {
           const doc = stagedDoc ?? published;
           const previewed = options.state !== undefined;
@@ -348,14 +363,14 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
           try {
             if (previewed) {
               const targetState = options.state === 'default' ? undefined : options.state;
-              await target.evaluate((id, state) => window.chortWorker.previewState(id, state), stateBoundary(doc, nodeId), targetState);
+              await target.evaluate((id, state) => window.chortWorker.previewState(id, state), stateBoundary(doc, nodeId, targetState), targetState);
             }
             if (themed) {
               const targetTheme = options.theme === 'default' ? undefined : options.theme;
               await target.evaluate((id, theme) => window.chortWorker.previewTheme(id, theme), nodeId, targetTheme);
             }
             await isolate(target, nodeId);
-            const { box, fallback } = await prepare(target, nodeId, scale);
+            const { box, fallback, missingMedia } = await prepare(target, nodeId, scale);
             if (format === 'svg') {
               if (published.nodes[nodeId]?.type !== 'svg') throw Error('SVG export requires an SVG node');
               const svg = await target.evaluate((id, scale, width, height) => {
@@ -397,7 +412,7 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
             }
             const bytes = await shoot(target, box, format, scale, options);
             captureCount++;
-            return { bytes, mime: format === 'jpg' ? 'image/jpeg' : `image/${format}`, box, ...(fallback.length ? { fallback } : {}) };
+            return { bytes, mime: format === 'jpg' ? 'image/jpeg' : `image/${format}`, box, ...(fallback.length ? { fallback } : {}), ...(missingMedia.length ? { missingMedia } : {}) };
           } finally {
             if (previewed) await target.evaluate(() => window.chortWorker.previewState(null)).catch(() => { /* page closed or crashed */ });
             if (themed) await target.evaluate(() => window.chortWorker.previewTheme(null)).catch(() => { /* page closed or crashed */ });

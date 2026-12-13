@@ -55,10 +55,10 @@ export function RightPanel({
   const elements = state.project?.manifest.system?.elements ?? [];
   const components = state.project?.manifest.system?.components ?? [];
 
-  const findToken = (prop: string) => (pick ? state.theme.tokens.find((t) => t.name === pick.tokens[prop]) : undefined);
-  const setStyle = (prop: string, value: string) => { if (pick) void state.style(pick.source, prop, value); };
-  const radiusTokens = state.theme.tokens.filter((t) => t.group === 'Radius');
-  const fontTokens = state.theme.tokens.filter((t) => t.name.startsWith('--font-'));
+  const findToken = (prop: string) => (pick ? state.theme.tokens.find((t) => !t.theme && t.name === pick.tokens[prop]) : undefined);
+  const setStyle = (prop: string, value: string) => { if (pick) void state.style(pick.source, pick.hash, prop, value); };
+  const radiusTokens = state.theme.tokens.filter((t) => !t.theme && t.group === 'Radius');
+  const fontTokens = state.theme.tokens.filter((t) => !t.theme && t.name.startsWith('--font-'));
   const display = pick?.styles.display || 'block';
   const displayLabel = DISPLAYS.find(([v]) => v === display)?.[1] ?? display;
   const isFlex = display === 'flex' || display === 'inline-flex';
@@ -89,7 +89,7 @@ export function RightPanel({
         />
         <IconButton className="code-narrow-close" icon={X} label="Close inspector" onClick={collapse} />
       </header>
-      <div className="code-scroll">
+      <div className="code-scroll" key={tab === 'inspect' && pick ? [pick.boardId, pick.source, pick.instanceHint, pick.hash].join(':') : tab}>
         {tab === 'inspect' && (
           <>
             {systemMode && systemItem && (
@@ -207,7 +207,7 @@ export function RightPanel({
             </Section>
 
             <Section title="Appearance">
-              <ColorRow label="Fill" prop="background-color" source={pick.source} computed={pick.styles['background-color'] || ''} token={findToken('background-color')} state={state} />
+              <ColorRow label="Fill" prop="background-color" source={pick.source} hash={pick.hash} computed={pick.styles['background-color'] || ''} token={findToken('background-color')} state={state} />
               <div className="ins-grid">
                 <StyleField
                   key={pick.source + 'r' + (radiusToken?.name ?? pick.styles['border-radius'])}
@@ -287,7 +287,7 @@ export function RightPanel({
                 disabled={state.editing}
                 items={() => WEIGHTS.map(([w, text]) => ({ label: text, checked: pick.styles['font-weight'] === w, onSelect: () => setStyle('font-weight', w) }))}
               />
-              <ColorRow label="Text color" prop="color" source={pick.source} computed={pick.styles.color || ''} token={findToken('color')} state={state} />
+              <ColorRow label="Text color" prop="color" source={pick.source} hash={pick.hash} computed={pick.styles.color || ''} token={findToken('color')} state={state} />
             </Section>
 
             <Section title="Motion">

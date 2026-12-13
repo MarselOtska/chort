@@ -47,10 +47,27 @@ export function isSelfAlias(name: string, value: string): boolean {
   return !!ref && ref[1] === name;
 }
 
+// Custom properties inherit their computed value. Re-declare dependent aliases where a theme changes their inputs.
+export function themeDeclarations(entries: [string, string][], overrides: Record<string, string>): Record<string, string> {
+  const dependents = new Map<string, [string, string][]>();
+  for (const entry of entries) for (const [, name] of entry[1].matchAll(/var\(\s*(--[\w-]+)/g)) {
+    const list = dependents.get(name) ?? [];
+    list.push(entry);
+    dependents.set(name, list);
+  }
+  const result = { ...overrides }, queue = Object.keys(result);
+  for (const key of queue) for (const [name, value] of dependents.get(key) ?? []) {
+    if (Object.hasOwn(result, name)) continue;
+    result[name] = value;
+    queue.push(name);
+  }
+  return result;
+}
+
 export function formatThemeBlocksCss(
   themes: Record<string, Record<string, string>> | undefined,
   map?: Map<string, string>,
-  options: { shadcn?: boolean; included?: Set<string> } = {},
+  options: { shadcn?: boolean; entries?: [string, string][]; included?: Set<string> } = {},
 ): string[] {
   if (!themes) return [];
   const rewrite = (value: string) => map
@@ -59,7 +76,7 @@ export function formatThemeBlocksCss(
   const blocks: string[] = [];
   for (const [theme, overrides] of Object.entries(themes).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
     const lines: string[] = [];
-    for (const [name, value] of Object.entries(overrides).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
+    for (const [name, value] of Object.entries(themeDeclarations(options.entries ?? [], overrides)).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
       if (options.included && !options.included.has(name)) continue;
       const target = map?.get(name) ?? name;
       const val = rewrite(value);
@@ -67,7 +84,7 @@ export function formatThemeBlocksCss(
       lines.push(`  ${target}: ${val};`);
     }
     if (!lines.length) continue;
-    const selector = options.shadcn && theme === 'dark' ? '.dark' : `[data-theme="${theme}"]`;
+    const selector = options.shadcn && theme === 'dark' ? '[data-theme="dark"], .dark' : `[data-theme="${theme}"]`;
     blocks.push(`${selector} {\n${lines.join('\n')}\n}`);
   }
   return blocks;
@@ -88,7 +105,7 @@ export function formatTailwindTokensCss(
     if (isSelfAlias(mapped, next)) continue;
     lines.push(`  ${mapped}: ${next};`);
   }
-  const blocks = [`@theme {\n${lines.join('\n')}\n}`, ...formatThemeBlocksCss(themes, map, { included: new Set(entries.map(([name]) => name)) })];
+  const blocks = [`@theme {\n${lines.join('\n')}\n}`, ...formatThemeBlocksCss(themes, map, { entries: allEntries, included: new Set(entries.map(([name]) => name)) })];
   return { css: blocks.join('\n\n'), map };
 }
 
@@ -197,7 +214,7 @@ export function formatShadcnTokensCss(
     ];
     blocks.push(`:root {\n${body.join('\n')}\n}`);
   }
-  blocks.push(...formatThemeBlocksCss(themes, map, { shadcn: true, included: new Set(entries.map(([name]) => name)) }));
+  blocks.push(...formatThemeBlocksCss(themes, map, { shadcn: true, entries: allEntries, included: new Set(entries.map(([name]) => name)) }));
   if (themeInlineLines.length) blocks.push(`@theme inline {\n${themeInlineLines.join('\n')}\n}`);
   if (themeStaticLines.length) blocks.push(`@theme {\n${themeStaticLines.join('\n')}\n}`);
   return { css: blocks.join('\n\n'), map };

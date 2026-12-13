@@ -1,12 +1,12 @@
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { realpath, stat } from 'node:fs/promises';
+import { realpath } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import type { Plugin, ViteDevServer } from 'vite';
 import type { Plugin as CssPlugin } from 'postcss';
 import { boardBridge } from './bridge.ts';
-import { attributeSource } from './source.ts';
+import { attributeSource, tokenFile } from './source.ts';
 import { identity, localFile, readManifest } from './manifest.ts';
 
 export type ApprovedBundle = { dir: string; stamp: string };
@@ -112,9 +112,9 @@ async function run(options: RunnerOptions) {
           if (match[1] === 'board' || match[1] === 'element' || match[1] === 'component') {
             const params = new URLSearchParams({ bundle: key!, parent, mountId: mount });
             const mountPath = isElement ? '/__element-mount/' : isComponent ? '/__component-mount/' : '/__mount/';
-            const stageCss = isElement
+            const stageCss = isElement && url.searchParams.get('reference') !== '1'
               ? '<style>html,body{margin:0;min-height:100%;background:var(--color-background,var(--background,var(--color-paper,transparent)));color:var(--color-foreground,var(--foreground,inherit))}#root{min-height:100vh;width:100%;display:grid;grid-template-columns:minmax(0,1fr);place-items:safe center;padding:20px;box-sizing:border-box}#root>*{min-width:0;max-width:100%}#root:has(>[class*="min-h-dvh"]),#root:has(>[class*="min-h-screen"]){padding:0;display:block}</style>'
-              : isComponent
+              : isComponent || isElement
                 ? '<style>html,body{margin:0;min-height:100%;width:100%;background:var(--color-background,var(--background,var(--color-paper,transparent)));color:var(--color-foreground,var(--foreground,inherit))}#root{min-height:100%;width:100%;box-sizing:border-box}</style>'
                 : '';
             const html = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><link rel="icon" href="data:,">' + stageCss + '</head><body><div id="root"></div><script type="module" src="' + mountPath + target.id + '.js?' + params.toString().replaceAll('&','&amp;') + '"></script></body></html>';
@@ -125,11 +125,11 @@ async function run(options: RunnerOptions) {
             res.setHeader('Content-Type','text/javascript');
             const spec = JSON.stringify;
             const module = spec('/'+target.module.split('/').map(encodeURIComponent).join('/'));
-            const css = await stat(join(root,'tokens.css')).then(s => s.isFile(), () => false);
+            const css = await tokenFile(root);
             const entry = 'virtual:chort-'+key+'-'+(isElement ? 'el-' : isComponent ? 'cmp-' : '')+target.id;
             const nextCode = [
               "import React from 'react'; import {createRoot} from 'react-dom/client'; import {flushSync} from 'react-dom';",
-              css ? 'import "/tokens.css";' : '',
+              css ? 'import ' + spec('/' + css.source) + ';' : '',
               'import * as initial from '+module+';',
               'const root=createRoot(document.getElementById("root")); let current=initial, key=0;',
               'function render(m){const Board=m?.['+spec(target.export)+']; if(!Board) throw Error("Board export missing");',

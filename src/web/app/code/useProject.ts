@@ -5,7 +5,7 @@ import type { Draft, Pick } from './model.ts';
 
 type Result<K extends keyof CodeMethods> = CodeMethods[K]['result'];
 type Change =
-  | { kind: 'token' | 'text'; key: string; value: string; hash: string }
+  | { kind: 'token' | 'text'; theme?: string; key: string; value: string; hash: string }
   | { kind: 'style'; key: string; value: string; hash: string };
 export function useProject(file: string) {
   const [project, setProject] = useState<Result<'code/open'> | null>(null);
@@ -100,6 +100,7 @@ export function useProject(file: string) {
           JSON.stringify(nextComponents) !== JSON.stringify(components);
         const metaChanged = nextThumbs !== lastThumbs || nextUsage !== lastUsage;
         const restarted = lastOrigin !== undefined && lastOrigin !== next.origin;
+        if (changed || restarted || (revision !== undefined && revision !== next.revision)) setReport(null);
         if (changed || metaChanged) {
           setProject(
             (p) =>
@@ -177,13 +178,13 @@ export function useProject(file: string) {
     }
   };
   async function edit(change: Change, next: string) {
-    if (change.kind === 'token') return api('code/token', { file, name: change.key, value: next, hash: change.hash });
+    if (change.kind === 'token') return api('code/token', { file, name: change.key, theme: change.theme, value: next, hash: change.hash });
     if (change.kind === 'text') return api('code/text', { file, source: change.key, text: next, hash: change.hash });
     return api('code/style', { file, source: change.key, revert: next, hash: change.hash });
   }
   async function commit(change: Change, next: string, conflict?: () => void) {
-    if (change.value === next) return true;
-    if (lock.current) return false;
+    if (change.value === next) return change.hash;
+    if (lock.current) return null;
     lock.current = true;
     setEditing(true);
     try {
@@ -193,23 +194,27 @@ export function useProject(file: string) {
         else setError('The token changed. Review its current value.');
       } else setHistory((h) => [...h, { ...change, hash: result.hash }]);
       if (change.kind === 'token') await refreshTheme();
-      return !result.conflict;
+      return result.conflict ? null : result.hash;
     } catch (e) {
       fail(e);
-      return false;
+      return null;
     } finally {
       lock.current = false;
       setEditing(false);
     }
   }
-  async function styleEdit(source: string, prop: string, value: string) {
+  async function styleEdit(source: string, hash: string | undefined, prop: string, value: string) {
+    if (!hash) {
+      setError('Select this element again to edit its current source.');
+      return false;
+    }
     if (lock.current) return false;
     lock.current = true;
     setEditing(true);
     try {
-      const result = await api('code/style', { file, source, prop, value });
+      const result = await api('code/style', { file, source, hash, prop, value });
       if (result.conflict) {
-        setError('This element cannot be styled directly. Leave a comment instead.');
+        setError('Select the element again. If its style is dynamic, leave a comment.');
         return false;
       }
       if (result.revert !== undefined) setHistory((h) => [...h, { kind: 'style', key: source, value: result.revert!, hash: result.hash }]);
@@ -258,7 +263,9 @@ export function useProject(file: string) {
   }
   async function originAction(id: string, action: 'refresh' | 'clear-seeded' | 'unlink') {
     try {
-      await api('code/origin', { file, id, action });
+      const result = await api('code/origin', { file, id, action });
+      setReport(null);
+      if (result.warnings?.length) setError(result.warnings.join('\n'));
       const layout = await api('code/layout', { file });
       const boards = layout.boards.map(({ columns, row, ...board }) => board);
       setProject((p) => p && {
@@ -270,10 +277,11 @@ export function useProject(file: string) {
       fail(e);
     }
   }
-  async function check() {
+  async function check(final = false) {
+    setReport(null);
     setChecking(true);
     try {
-      setReport(await api('code/check', { file }));
+      setReport(await api('code/check', { file, final }));
     } catch (e) {
       fail(e);
     } finally {
@@ -304,7 +312,7 @@ export function useProject(file: string) {
     originAction,
     undo,
     style: styleEdit,
-    token: (token: CodeToken, value: string, hash: string) => commit({ kind: 'token', key: token.name, value: token.value, hash }, value),
+    token: (token: CodeToken, value: string, hash: string) => commit({ kind: 'token', key: token.name, theme: token.theme, value: token.value, hash }, value),
     text: (draft: Extract<Draft, { kind: 'text' }>, value: string, conflict: () => void) =>
       commit({ kind: 'text', key: draft.pick.source, value: draft.text, hash: draft.hash }, value, conflict),
     literal: (source: string, from: string, next: string, hash: string, conflict?: () => void) =>

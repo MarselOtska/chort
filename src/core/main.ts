@@ -90,13 +90,13 @@ export async function createApplication(options: { workspace: string; port: numb
   const fontSource = (family: string) => fonts.info(family).then(info => (info as { source?: string })?.source, () => undefined);
   const code: ReturnType<typeof createCode> = createCode({
     files, state, parents, template: join(root,'templates/code'),
-    open: () => open, assets, exporter, sanitize, fontSource, importer,
+    open: () => open, assets, exporter, captureDoc: workers.captureDoc, sanitize, fontSource, importer,
     emitFiles: () => events.emit('files', {}),
     emitComment: event => events.emit('codeComment', event),
     emitSelection: event => events.emit('codeSelection', event),
     emitEdit: event => events.emit('codeEdit', event),
   });
-  const rawApi = createApi({ code, events, root: workspace, assets, port: fixedPort, version, system, files, open, agents, turns, fonts, exporter, importer, sanitize, captureDoc: (file, doc, nodeId, scale) => workers.captureDoc(file, doc, nodeId, scale) });
+  const rawApi = createApi({ code, events, root: workspace, assets, port: fixedPort, version, system, files, open, agents, turns, fonts, exporter, importer, sanitize, captureDoc: workers.captureDoc });
   const api: typeof rawApi = async (method, args, signal) => {
     const result = await rawApi(method, args, signal);
     if (method === 'info.get' && result.body && typeof result.body === 'object') {

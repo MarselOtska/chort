@@ -11,12 +11,12 @@ chort screenshot FILE NODE_ID [--format png|webp|jpg] [--scale N] [--state NAME]
 chort export FILE NODE_ID [--format png|jpg|webp|pdf|svg] [--scale N] [--state NAME] [--theme NAME] [--out PATH]
 chort code init NAME
 chort code promote SOURCE.chort [--to TARGET.chort-code] [--node ID] [--mode board|element|component|pin] [--board BOARD_ID] [--name NAME]
-chort code origin ID [--done|--refresh|--unlink|--diff] [--file FILE]
+chort code origin ID [--done|--refresh|--unlink|--diff [--offset N]|--accept-drift FINGERPRINT --note REASON] [--file FILE]
 chort code to-canvas BOARD_ID [--to TARGET.chort] [--name NAME] [--file FILE]
 chort code trust|boards|comments|status|stop|restart [FILE]
 chort code link REPO [--file FILE]
 chort code capture BOARD|SYSTEM_ID [--state NAME] [--width PX] [--height PX] [--full-page] [--format png|webp] [--steps JSON] [--matrix]
-chort code check [BOARD|SYSTEM_ID] [--state NAME] [--width PX] [--height PX] [--steps JSON]
+chort code check [BOARD|SYSTEM_ID] [--final] [--state NAME] [--width PX] [--height PX] [--steps JSON]
 chort code resolve THREAD [--note TEXT] [--file FILE]
 Use --file for a workspace-relative or absolute project path, or run inside a .chort-code folder.
 --json prints compact JSON. CHORT_PORT selects the local daemon (default 4117).
@@ -33,6 +33,7 @@ try {
       status: { type: 'string' }, timeout: { type: 'string' }, since: { type: 'string' }, note: { type: 'string' },
       to: { type: 'string' }, node: { type: 'string', multiple: true }, mode: { type: 'string' },
       board: { type: 'string' }, name: { type: 'string' },
+      final: { type: 'boolean' }, offset: { type: 'string' }, 'accept-drift': { type: 'string' },
       done: { type: 'boolean' }, refresh: { type: 'boolean' }, unlink: { type: 'boolean' }, diff: { type: 'boolean' },
       pick: { type: 'boolean' }, screenshot: { type: 'boolean' }, matrix: { type: 'boolean' },
       'any-edit': { type: 'boolean' }, 'full-page': { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
@@ -142,19 +143,24 @@ try {
           if (!basename(dir).endsWith('.chort-code') || isAbsolute(path) || path.split(sep).includes('..')) throw Error('Pass --file FILE');
           file = path.split(sep).join('/');
         }
-        const originFlags = [values.done && 'clear-seeded', values.refresh && 'refresh', values.unlink && 'unlink', values.diff && 'diff'].filter(Boolean);
-        if (command === 'origin' && originFlags.length > 1) throw Error('Pass only one of --done, --refresh, --unlink, or --diff');
+        const originFlags = [values.done && 'clear-seeded', values.refresh && 'refresh', values.unlink && 'unlink', values.diff && 'diff', values['accept-drift'] !== undefined && 'accept-drift'].filter(Boolean);
+        if (command === 'origin' && originFlags.length > 1) throw Error('Pass only one origin action');
+        if (command === 'origin' && values.offset !== undefined && (!values.diff || !/^\d+$/.test(values.offset))) throw Error('--offset requires --diff and a nonnegative integer');
         const originAction = originFlags[0] || 'clear-seeded';
         const targetCanvas = command === 'to-canvas' ? await normalizeFile(values.to) : undefined;
         const body = {
           file,
           ...(command === 'init' && { name: arg?.replace(/\.chort-code$/, '') }),
-          ...(command === 'origin' && { id: arg, action: originAction }),
+          ...(command === 'origin' && { id: arg, action: originAction,
+            ...(values.offset !== undefined && { offset: Number(values.offset) }),
+            ...(values['accept-drift'] !== undefined && { accept: { fingerprint: values['accept-drift'], reason: values.note } }),
+          }),
           ...(command === 'to-canvas' && { boardId: arg, ...(targetCanvas ? { targetFile: targetCanvas } : {}), ...(values.name ? { name: values.name } : {}) }),
           ...(command === 'resolve' && { id: arg, note: values.note }),
           ...(command === 'link' && { root: resolve(arg ?? '.') }),
           ...(['capture', 'check'].includes(command) && {
             boardId: arg, state: values.state,
+            ...(command === 'check' && values.final && { final: true }),
             width: values.width && Number(values.width), height: values.height && Number(values.height),
             steps: values.steps && JSON.parse(values.steps), format: values.format,
             ...(command === 'capture' && values['full-page'] ? { fullPage: true } : {}),

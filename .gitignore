@@ -8,6 +8,7 @@ build/
 *.tar
 *.tar.gz
 *.zip
+!site/public/examples/receipt-actions.zip
 *.asar
 
 fixtures/corpus/
