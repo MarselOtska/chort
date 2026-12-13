@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('chortDesktop', {
   restart: () => ipcRenderer.send('chort:restart'),
   crash: () => ipcRenderer.invoke('chort:crash'),
   report: input => ipcRenderer.invoke('chort:report', input),
+  showNotes: () => ipcRenderer.invoke('chort:whats-new'),
   checkForUpdates: () => ipcRenderer.invoke('chort:check-for-updates'),
   serverInfo: () => ipcRenderer.invoke('chort:server-info'),
   menuState: state => ipcRenderer.send('chort:menu-state', state),

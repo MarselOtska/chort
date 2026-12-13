@@ -345,12 +345,12 @@ export function createWorkerManager(deps: { baseUrl: string; launch?: typeof lau
             if (!box || box.width <= 0 || box.height <= 0) throw Error(`Node has no rendered box: ${id}`);
             images.push({ box, data: Buffer.from((await stage.capture(id, 'png')).bytes).toString('base64') });
           }
-          // shortcut: pages share the largest node size; use per-page PDF assembly if mixed native sizes are needed.
-          const width = Math.max(...images.map(item => item.box.width)), height = Math.max(...images.map(item => item.box.height));
           const printable = await (await browser()).newPage();
           try {
-            await printable.setContent(`<style>@page{size:${width}px ${height}px;margin:0}body{margin:0}section{width:${width}px;height:${height}px;display:grid;place-items:center;break-after:page}section:last-child{break-after:auto}img{max-width:100%;max-height:100%}</style>${images.map(item => `<section><img src="data:image/png;base64,${item.data}" width="${item.box.width}" height="${item.box.height}"></section>`).join('')}`, { waitUntil: 'load' });
-            return new Uint8Array(await printable.pdf({ width: `${width}px`, height: `${height}px`, preferCSSPageSize: true, printBackground: true, margin: { top: 0, right: 0, bottom: 0, left: 0 } }));
+            const pages = images.map(({ box }, i) => `@page board${i}{size:${box.width}px ${box.height}px;margin:0}`).join('');
+            const boards = images.map(({ data }, i) => `<section style="page:board${i}"><img src="data:image/png;base64,${data}"></section>`).join('');
+            await printable.setContent(`<!doctype html><style>${pages}body{margin:0}img{display:block;width:100%;height:auto}</style>${boards}`, { waitUntil: 'load' });
+            return new Uint8Array(await printable.pdf({ preferCSSPageSize: true, printBackground: true }));
           } finally { await printable.close(); }
         });
       },

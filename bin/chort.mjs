@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { request } from 'node:http';
+import { json } from 'node:stream/consumers';
 import { parseArgs } from 'node:util';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -84,7 +86,14 @@ try {
       const timeoutSec = values.timeout === undefined ? 1800 : Number(values.timeout);
       if (!Number.isFinite(timeoutSec) || timeoutSec <= 0) throw Error('Invalid --timeout');
       const file = await normalizeFile(values.file ?? arg1);
-      const res = await post('wait', { ...(file ? { file } : {}), timeoutMs: Math.round(timeoutSec * 1000), ...(values.since ? { since: values.since } : {}), ...(values['any-edit'] ? { anyEdit: true } : {}), ...(values.pick ? { includePick: true } : {}), ...(values.screenshot ? { screenshot: true } : {}) });
+      // A single request keeps edit and selection listeners active past fetch's 300 s headers deadline.
+      const body = JSON.stringify({ file, timeoutMs: Math.round(timeoutSec * 1000), since: values.since, anyEdit: values['any-edit'], includePick: values.pick, screenshot: values.screenshot });
+      const response = await new Promise((resolve, reject) => {
+        request(base + 'wait', { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } }, resolve)
+          .on('error', reject).end(body);
+      });
+      const res = await json(response);
+      if (response.statusCode !== 200) throw Error(res.error ?? 'Daemon request failed');
       print(res);
       if (res.timedOut) process.exitCode = 6;
     } else if (group === 'comments') {

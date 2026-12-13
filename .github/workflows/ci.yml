@@ -22,6 +22,8 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
+      - run: npm run build:core
+      - run: node -e "import('./dist-core/core.mjs')"
       - name: Check runner Chrome
         run: test -x '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
       - run: npm test

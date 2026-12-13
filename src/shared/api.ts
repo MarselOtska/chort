@@ -7,7 +7,7 @@ export type SystemInfo = { version: string; commit: string; os: string; arch: st
 export type ReportInput = { text: string; email?: string; logs: boolean; screenshot?: string; crash?: string };
 
 export type ApiMethods = CodeMethods & {
-  'info.get': { params: { profile?: 'code' }; result: { version: string; system: SystemInfo; browser: { found: boolean; name?: string }; workspace: { id: 'local'; name: string; path: string }; port: number; defaultPort?: number; mcpUrl: string; clients: { id: string; name: string; command: string; found: boolean }[]; apps: { id: string; name: string; file: string; config: string; link?: string; found: boolean }[] } };
+  'info.get': { params: { profile?: 'code' }; result: { version: string; system: SystemInfo; browser: { found: boolean; name?: string }; workspace: { id: 'local'; name: string; path: string }; port: number; defaultPort?: number; mcpUrl: string; clients: { id: string; name: string; command: string; found: boolean }[]; apps: { id: string; name: string; file: string; config: string; link?: string; setup?: boolean; found: boolean }[] } };
   'report.logs': { params: Record<string, never>; result: { text: string } };
   'report.send': { params: ReportInput; result: { ref: string } };
   'files.list': { params: Record<string, never>; result: FileInfo[] };

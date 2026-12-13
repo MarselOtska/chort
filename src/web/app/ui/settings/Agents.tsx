@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import type { ApiMethods } from '../../../../shared/api.ts';
 import { api } from '../../../client/api.ts';
-import { Check, Code, Monitor, MousePointer2, Plug, Wind, Zap, type LucideIcon } from 'lucide-react';
+import { Bot, Check, Code, Monitor, MousePointer2, Plug, Wind, Zap, type LucideIcon } from 'lucide-react';
 import { fileName } from '../../TabBar.tsx';
 import { openTab, useClient } from '../../store.ts';
 import { agentStatus, StateDot, workFile, type Info } from '../Agents.tsx';
@@ -15,7 +15,7 @@ type Result = ApiMethods['agents.connect']['result'];
 // Clients this session registered; kept in memory only, so "Added" holds while Settings is closed and reopened.
 const added = new Set<string>();
 // Editor apps use Lucide glyphs; CLI clients use their brand marks from Logo.tsx.
-const GLYPHS: Record<string, LucideIcon> = { cursor: MousePointer2, vscode: Code, windsurf: Wind, 'claude-desktop': Monitor, zed: Zap };
+const GLYPHS: Record<string, LucideIcon> = { cline: Bot, cursor: MousePointer2, vscode: Code, windsurf: Wind, 'claude-desktop': Monitor, zed: Zap };
 const PROMPTS = [
   'Build a pricing section with three plans on a new artboard in chort',
   'Make three colour tokens and a swatch board in chort',
@@ -77,8 +77,9 @@ function Detail({ row, onClose }: { row: Entry; onClose: () => void }) {
   const { result, done, ok, note, connect } = useConnect(row);
   const [found, add, first] = connectSteps(row.found && done?.outcome !== 'missing', ok, seen);
   const manual = 'command' in row ? row.command : row.config;
-  const action = 'command' in row
-    ? <Button variant="primary" disabled={result === 'busy'} aria-busy={result === 'busy'} onClick={() => void connect()}>{result === 'busy' ? 'Adding' : seen ? 'Install chort skill' : `Add to ${row.name}`}</Button>
+  const canRegister = 'command' in row || row.setup;
+  const action = canRegister
+    ? <Button variant="primary" disabled={result === 'busy'} aria-busy={result === 'busy'} onClick={() => void connect()}>{result === 'busy' ? 'Adding' : seen && 'command' in row ? 'Install chort skill' : `Add to ${row.name}`}</Button>
     : row.link && <Button variant="primary" onClick={() => { window.location.href = row.link!; }}>{`Add to ${row.name}`}</Button>;
   const headLabel = status.kind !== 'none' ? status.label : ok ? 'Added. Start a new session to connect' : 'Not connected';
   return <section className="set-agent" aria-label={row.name}>
@@ -100,7 +101,7 @@ function Detail({ row, onClose }: { row: Entry; onClose: () => void }) {
       {'file' in row && <span className="set-path mono">{row.file}</span>}
       <Command text={manual} label={'command' in row ? `Copy ${row.name} command` : 'Copy config'} />
     </details>}
-    {'command' in row && <CodeConnection row={row} />}
+    {canRegister && <CodeConnection row={row} />}
     {file && <div className="set-fact"><span>File</span><span title={fileName(file)}>{fileName(file)}</span></div>}
   </section>;
 }

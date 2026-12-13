@@ -459,6 +459,19 @@ describe('chort wait & CLI parity', () => {
       const immediate = JSON.parse((await runCli(['wait', 'WaitTest.chort', '--since', since, '--timeout', '2', '--json'])).stdout);
       expect(immediate).toMatchObject({ timedOut: false, event: 'comment', text: 'Make CTA louder' });
 
+      // --since compares instants: a local-offset timestamp an hour after the comment must not wake on it,
+      // even though it sorts before the comment's UTC string; the same instant an hour before does wake.
+      const offset = (ms: number) => { const d = new Date(ms - 8 * 3_600_000); return `${d.toISOString().slice(0, 19)}-08:00`; };
+      const commentAt = Date.parse(woke.at);
+      const later = await runCli(['wait', 'WaitTest.chort', '--since', offset(commentAt + 3_600_000), '--timeout', '0.1', '--json']).catch(err => err);
+      expect(later.code).toBe(6);
+      expect(JSON.parse(later.stdout).timedOut).toBe(true);
+      const earlier = JSON.parse((await runCli(['wait', 'WaitTest.chort', '--since', offset(commentAt - 3_600_000), '--timeout', '2', '--json'])).stdout);
+      expect(earlier).toMatchObject({ timedOut: false, event: 'comment', text: 'Make CTA louder' });
+      const bad = await runCli(['wait', 'WaitTest.chort', '--since', 'yesterday', '--timeout', '1', '--json']).catch(err => err);
+      expect(bad.code).not.toBe(0);
+      expect(`${bad.stdout}${bad.stderr}`).toContain('since must be an ISO 8601 timestamp');
+
       // chort comments lists the comment
       const commentsOut = JSON.parse((await runCli(['comments', 'WaitTest.chort', '--json'])).stdout);
       expect(commentsOut).toHaveLength(1);

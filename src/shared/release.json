@@ -1,0 +1,11 @@
+{
+  "version": "0.1.22",
+  "date": "2026-12-13",
+  "title": "What’s new in chort",
+  "summary": "After an update, chort shows the release notes once. Reopen them in Settings → General → What’s new. Future updates show the changes before you restart.",
+  "items": [
+    "Export phone and desktop boards in one PDF. Each page keeps its board’s original size.",
+    "Add chort to Zed or Windsurf in Settings → Agents. Cline has its own setup button too.",
+    "The chort wait command stays open beyond five minutes and compares timestamps across time zones."
+  ]
+}

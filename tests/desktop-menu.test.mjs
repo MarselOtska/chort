@@ -8,6 +8,12 @@ const menus = (options = {}) => menuTemplate({ name: 'chort', mac: true, online:
   recent, send: vi.fn(), webEdit: vi.fn(), checkForUpdates: vi.fn(), ...options });
 const find = (menu, id) => menu.find(item => (item.id ?? item.label) === id) ?? menu.flatMap(item => item.submenu ?? []).find(item => (item.id ?? item.label) === id);
 
+it('can reopen release notes from the app menu without a workspace', () => {
+  const showNotes = vi.fn();
+  find(menus({ workspace: null, showNotes }), 'What’s New').click();
+  expect(showNotes).toHaveBeenCalledOnce();
+});
+
 it('opens workspace actions and cached recent files with the window closed', () => {
   const send = vi.fn();
   const menu = menus({ send, hasWindow: false, workspace: null, canvas: null });

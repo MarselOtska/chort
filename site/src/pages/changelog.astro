@@ -1,5 +1,6 @@
 ---
 // Paper L12. Each release is a board on a rail; its checkpoint is the glyph, and the latest release carries the landing's comet ring.
+import latest from '../../../src/shared/release.json';
 import Doc from '../layouts/Doc.astro';
 import Crumbs from '../components/Crumbs.astro';
 import Glyph from '../components/Glyph.astro';
@@ -9,8 +10,9 @@ const LAPTOP = '<path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.12
 const CHECK = '<path d="M20 6 9 17l-5-5"/>';
 const SPARK = '<path d="M12 3v18M3 12h18"/>';
 const RELEASES = [
+  { ...latest, id: 'v' + latest.version.replaceAll('.', '-'), status: 'Latest beta' },
   {
-    id: 'v0-1-21', version: '0.1.21', status: 'Latest beta', date: '2026-12-13',
+    id: 'v0-1-21', version: '0.1.21', status: 'Beta', date: '2026-12-13',
     title: 'Canvas and Code Mode checks',
     summary: 'Quick check renders the default state. Final check replays every declared state at each configured size.',
     items: [

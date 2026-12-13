@@ -1,4 +1,5 @@
 // Stage a Squirrel.Mac ZIP and static feed from the signed, notarized release app.
+import { release, releaseNotes } from '../electron/updates.mjs';
 import { execFileSync } from 'node:child_process';
 import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -14,6 +15,7 @@ const field = name => execFileSync('/usr/libexec/PlistBuddy', ['-c', `Print :${n
 if (field('CFBundleIdentifier') !== 'design.chort.app') throw Error('Unexpected app bundle identifier');
 const version = field('CFBundleShortVersionString');
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error(`Unexpected app version: ${version}`);
+if (version !== release.version) throw Error('Release notes do not match the packaged version');
 execFileSync('codesign', ['--verify', '--deep', '--strict', appPath], { stdio: 'inherit' });
 execFileSync('xcrun', ['stapler', 'validate', appPath], { stdio: 'inherit' });
 
@@ -29,6 +31,7 @@ const updateTo = {
   version,
   pub_date: new Date().toISOString(),
   name: version,
+  notes: releaseNotes,
   url: `https://github.com/deeflect/chort/releases/download/v${version}/${zipName}`,
   sha256: hash.digest('hex'),
   size: statSync(zipPath).size,

@@ -43,6 +43,7 @@ export function General({ info }: { info: Info }) {
     </Group>
     <Group title="Updates">
       <Line icon={RotateCw} danger={updateState === 'error'} className={updateState === 'error' ? 'is-error' : ''} name={<>Version <span className="mono">{info.version}</span></>} description={updateDesc}>
+        {desktop?.showNotes && <Button onClick={() => void desktop.showNotes()}>What’s new</Button>}
         {desktop?.checkForUpdates && <Button className={`set-update${checking ? ' is-checking' : ''}`} icon={checking ? LoaderCircle : undefined} disabled={checking} aria-busy={checking} onClick={() => void checkUpdates()}>
           {checking ? 'Checking' : updateState === 'error' ? 'Try again' : 'Check for updates'}
         </Button>}

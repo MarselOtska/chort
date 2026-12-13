@@ -1,5 +1,5 @@
-// Real chort 0.1.21 facts for the landing. The demo screens (Kestrel, Relay, the release list) are fictional products.
-export const release = { version: '0.1.21' };
+// Real chort 0.1.22 facts for the landing. The demo screens (Kestrel, Relay, the release list) are fictional products.
+export const release = { version: '0.1.22' };
 
 export const agents = [
   { id: 'claude-code', name: 'Claude Code' },

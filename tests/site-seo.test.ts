@@ -15,7 +15,7 @@ describe('download page is indexable', () => {
 
 // The site quotes the core profile's size; keep every mention equal to the set the server actually serves.
 describe('site copy matches the core MCP profile', () => {
-  for (const page of ['site/src/fixtures.ts', 'site/public/llms.txt']) it(`${page} quotes ${CORE_TOOLS.size} core tools`, () => {
+  for (const page of ['site/src/fixtures.ts', 'site/public/llms.txt', 'site/src/faq.ts', 'site/src/content/articles/alternatives/penpot.md']) it(`${page} quotes ${CORE_TOOLS.size} core tools`, () => {
     const counts = [...read(page).matchAll(/(\d+) tools in (?:the core|about)/g)].map(match => Number(match[1]));
     expect(counts.length).toBeGreaterThan(0);
     expect(counts.every(count => count === CORE_TOOLS.size)).toBe(true);

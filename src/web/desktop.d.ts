@@ -20,6 +20,7 @@ declare global {
       restart(): void;
       crash(): Promise<{ log: string; system: SystemInfo }>;
       report(input: ReportInput): Promise<{ ref: string }>;
+      showNotes(): Promise<void>;
       checkForUpdates(): Promise<void>;
       serverInfo(): Promise<{ port: number | null; defaultPort: number; url: string | null }>;
       menuState(state: DesktopMenuState): void;

@@ -136,8 +136,9 @@ describe('General updates, Onboarding inline errors, agent status & Home folders
       expect(webHtml).not.toContain('Check for updates');
 
       const checkForUpdates = vi.fn().mockResolvedValue(undefined);
-      (globalThis as Record<string, unknown>).window = { chortDesktop: { checkForUpdates } };
+      (globalThis as Record<string, unknown>).window = { chortDesktop: { checkForUpdates, showNotes: vi.fn() } };
       const deskHtml = renderToStaticMarkup(createElement(General, { info: sampleInfo }));
+      expect(deskHtml).toContain('What’s new');
       expect(deskHtml).not.toContain('Updates come with the desktop app');
       expect(deskHtml).toMatch(/<button(?![^>]*disabled)[^>]*><span>Check for updates<\/span><\/button>/);
 

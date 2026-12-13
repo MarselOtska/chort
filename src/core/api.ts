@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { createCode } from './code/service.ts';
 import { readFile } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
@@ -262,7 +263,8 @@ export function createApi(deps: Deps) {
         const targetFile = typeof a.file === 'string' && a.file ? a.file : undefined;
         const timeoutMs = a.timeoutMs === undefined ? 1_800_000 : Number(a.timeoutMs);
         if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 86_400_000) throw Error('timeoutMs must be 1 to 86400000');
-        const since = typeof a.since === 'string' && a.since ? a.since : undefined;
+        if (a.since !== undefined && !z.iso.datetime({ offset: true }).safeParse(a.since).success) throw Error('since must be an ISO 8601 timestamp, e.g. 2026-12-05T10:00:00Z');
+        const since = typeof a.since === 'string' ? Date.parse(a.since) : undefined;
         const anyEdit = a.anyEdit === true, includePick = a.includePick === true, screenshot = a.screenshot === true;
         type Rect = { x: number; y: number; width: number; height: number };
         const padRect = (r: Rect, pad: number) => ({ x: Math.max(0, r.x - pad), y: Math.max(0, r.y - pad), width: r.width + 2 * pad, height: r.height + 2 * pad });
@@ -276,12 +278,12 @@ export function createApi(deps: Deps) {
         };
         const codeExtras = (ev: { source?: string; fileHash?: string; edit?: unknown }) => ({ ...(ev.source ? { source: ev.source } : {}), ...(ev.fileHash ? { fileHash: ev.fileHash } : {}), ...(ev.edit ? { edit: ev.edit } : {}) });
         // Immediate check against comments created after `since` so callers never miss feedback between turns.
-        if (since) {
+        if (since !== undefined) {
           const codeHit = async (file: string) => {
             const threads = await deps.code!.call('comments', { file }) as { id: string; boardId: string; status: string; source?: string; fileHash?: string; edit?: unknown; messages: { text: string; at: string }[] }[];
             for (const t of threads) {
               if (t.status !== 'open') continue;
-              const msg = t.messages.find(m => m.at > since);
+              const msg = t.messages.find(m => Date.parse(m.at) > since);
               if (msg) return { timedOut: false, event: t.messages.length > 1 ? 'reply' : 'comment', file, threadId: t.id, boardId: t.boardId, text: msg.text, at: msg.at, ...codeExtras(t) };
             }
           };
@@ -296,7 +298,7 @@ export function createApi(deps: Deps) {
               if (!doc) continue;
               for (const c of Object.values(doc.comments)) {
                 if (c.status !== 'open') continue;
-                const msg = c.messages.find(m => m.author.kind === 'human' && m.at > since);
+                const msg = c.messages.find(m => m.author.kind === 'human' && Date.parse(m.at) > since);
                 if (msg) return { body: { timedOut: false, event: c.messages.length > 1 ? 'reply' : 'comment', file: f, commentId: c.id, nodeId: c.nodeId, author: msg.author.name, text: msg.text, at: msg.at } };
               }
             }

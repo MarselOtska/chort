@@ -97,7 +97,7 @@ export function readMenuState(value) {
   return null;
 }
 
-export function menuTemplate({ name, mac, online, hasWindow, workspace, canvas, recent, send, webEdit, checkForUpdates }) {
+export function menuTemplate({ name, mac, online, hasWindow, workspace, canvas, recent, send, webEdit, checkForUpdates, showNotes }) {
   const available = new Set(!workspace?.modal && workspace?.active === canvas?.file ? canvas?.available : undefined);
   if (workspace?.text) for (const [id] of [...fileItems.slice(4), ...layerItems, ...stackingItems]) available.delete(id);
   const checked = new Set(workspace?.active === canvas?.file ? canvas?.checked : undefined);
@@ -122,6 +122,7 @@ export function menuTemplate({ name, mac, online, hasWindow, workspace, canvas, 
   return [
     { label: name, submenu: [
       item(['about', `About ${name}`], { enabled: true }), separator, item(settings, { enabled: online }),
+      { label: 'What’s New', click: showNotes },
       { label: 'Check for Updates…', click: checkForUpdates }, separator,
       { role: 'hide' }, { role: 'hideOthers' }, separator, { role: 'quit' },
     ] },

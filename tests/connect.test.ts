@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -201,6 +201,47 @@ describe('one-click connect', () => {
       // Differing URLs refuse cleanly without overwriting.
       await writeFile(join(root, '.grok/config.toml'), '[mcp_servers.chort]\nurl = "http://127.0.0.1:9999/mcp"\n');
       expect(await runConnect({ bin: 'grok', args: ['mcp', 'add', '--scope', 'user', '--transport', 'http', 'chort', 'http://127.0.0.1:4117/mcp/grok'] }, opts)).toMatchObject({ outcome: 'failed', message: expect.stringContaining('grok mcp remove chort') });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('adds editor profiles to fixed files, keeping other servers, comments and custom entries intact', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'chort-editors-'));
+    try {
+      const state = createWorkspaceState(root); await state.load();
+      const agents = createAgents({ events: createEvents(), state, home: root, installed: () => true });
+      const url = 'http://127.0.0.1:4117/mcp';
+      const rows = agents.apps(url).filter(row => row.setup);
+      expect(rows.map(r => r.id).sort()).toEqual(['cline', 'windsurf', 'zed']);
+      for (const row of rows) {
+        const path = join(root, row.file.slice(2));
+        expect(await agents.register(row.id, url)).toEqual({ outcome: 'connected' });
+        expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(JSON.parse(row.config));
+        expect(await agents.register(row.id, url)).toEqual({ outcome: 'already' });
+        expect(await agents.register(row.id, url + '?profile=code')).toEqual({ outcome: 'connected' });
+        const group = JSON.parse(await readFile(path, 'utf8'))[row.id === 'zed' ? 'context_servers' : 'mcpServers'];
+        const key = row.id === 'windsurf' ? 'serverUrl' : 'url';
+        expect(group.chort[key]).toBe(url);
+        expect(group['chort-code'][key]).toBe(url + '?profile=code');
+        if (row.id === 'cline') expect(group.chort.type).toBe('streamableHttp');
+        expect((await agents.register(row.id, url + '/other')).outcome).toBe('failed');
+        expect(JSON.parse(await readFile(path, 'utf8'))[row.id === 'zed' ? 'context_servers' : 'mcpServers']).toEqual(group);
+      }
+      const path = join(root, '.config/zed/settings.json');
+      await writeFile(path, '{// keep me\n"context_servers":{"other":{"url":"unchanged"},}, "theme":"light"}');
+      expect((await agents.register('zed', url)).outcome).toBe('connected');
+      const changed = await readFile(path, 'utf8');
+      for (const fragment of ['// keep me', 'unchanged', 'light', url]) expect(changed).toContain(fragment);
+      for (const bad of ['{', '[]', '{"context_servers":2}', '{"context_servers":{},"context_servers":{}}']) {
+        await writeFile(path, bad);
+        expect((await agents.register('zed', url)).outcome).toBe('failed');
+        expect(await readFile(path, 'utf8')).toBe(bad);
+      }
+      await rm(path);
+      await writeFile(join(root, 'other'), '{}');
+      await symlink(join(root, 'other'), path);
+      expect((await agents.register('zed', url)).outcome).toBe('failed');
+      expect(await readFile(path, 'utf8')).toBe('{}');
+      await expect(agents.register('vscode', url)).rejects.toThrow('Unknown agent');
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 

@@ -1,7 +1,8 @@
+import { applyEdits, getNodeValue, modify, parseTree, type Node, type ParseError } from 'jsonc-parser';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { accessSync, constants, readdirSync } from 'node:fs';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -97,6 +98,48 @@ export function installed(spec: { bin?: string; app?: string }, deps: Deps = {})
   const env = deps.env ?? process.env, home = deps.home ?? homedir(), exists = deps.exists ?? executable;
   if (spec.bin && resolveBin(spec.bin, env, home, exists) !== null) return true;
   return !!spec.app && ['/Applications', join(home, 'Applications')].some(dir => exists(join(dir, spec.app!)));
+}
+
+// Both the path and the snippet come from the editor registry, never from the request.
+export async function addEditorServer(file: string, snippet: string, home = homedir()): Promise<ConnectOutcome> {
+  const path = join(home, file.slice(2));
+  const [section, servers] = Object.entries(JSON.parse(snippet))[0];
+  const [name, entry] = Object.entries(servers as Record<string, Record<string, string>>)[0];
+  const failed = { outcome: 'failed' as const, message: `Could not safely update ${file}. Check the file or use Install manually.` };
+  try {
+    const stat = await lstat(path).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    if (!stat) {
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, snippet + '\n', { flag: 'wx', mode: 0o600 });
+      return { outcome: 'connected' };
+    }
+    if (!stat.isFile() || stat.size > 4 * 1024 * 1024 || stat.nlink !== 1) return failed;
+    const original = await readFile(path, 'utf8');
+    const errors: ParseError[] = [];
+    const root = parseTree(original, errors, { allowTrailingComma: true });
+    if (errors.length || root?.type !== 'object') return failed;
+    const member = (obj: Node, key: string) => {
+      const matches = obj.children?.filter(p => p.children?.[0].value === key) ?? [];
+      if (matches.length > 1) throw Error('Duplicate config key');
+      return matches[0]?.children?.[1];
+    };
+    const group = member(root, section);
+    if (group && group.type !== 'object') return failed;
+    const existing = group && member(group, name);
+    if (existing) {
+      const saved = getNodeValue(existing);
+      if (saved?.disabled || !Object.entries(entry).every(([k, v]) => saved?.[k] === v)) return failed;
+      return { outcome: 'already' };
+    }
+    const edits = modify(original, [section, name], entry, { formattingOptions: { insertSpaces: true, tabSize: 2 } });
+    const temp = path + '.' + randomUUID();
+    try {
+      await writeFile(temp, applyEdits(original, edits), { flag: 'wx', mode: 0o600 });
+      if ((await lstat(path)).ino !== stat.ino || await readFile(path, 'utf8') !== original) return failed;
+      await rename(temp, path);
+      return { outcome: 'connected' };
+    } finally { await unlink(temp).catch(() => {}); }
+  } catch { return failed; }
 }
 
 // Runs a client's own CLI with a fixed argument array (no shell) and maps the result to what the card shows.

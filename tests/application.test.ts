@@ -122,15 +122,17 @@ describe('running application', () => {
       const scaledInfo = spawnSync('pdfinfo', ['-'], { input: await readFile(scaledPdfPath), encoding: 'utf8' });
       expect(scaledInfo.stdout).toMatch(/Page size:\s+450(?:\.\d+)? x 300(?:\.\d+)? pts/);
       const second = await entry.store.commit({ kind: 'human', id: 'local', name: 'You' }, crypto.randomUUID(), { name: 'insertNodes', args: { parent: page, nodes: [
-        { type: 'frame', name: 'Third', styles: [['position', 'absolute'], ['top', '900px'], ['width', '300px'], ['height', '200px']] },
-        { type: 'frame', name: 'Second', styles: [['position', 'absolute'], ['top', '450px'], ['width', '300px'], ['height', '200px']] },
+        { type: 'frame', name: 'Third', styles: [['position', 'absolute'], ['top', '900px'], ['width', '720px'], ['height', '360px']] },
+        { type: 'frame', name: 'Second', styles: [['position', 'absolute'], ['top', '450px'], ['width', '180px'], ['height', '320px']] },
       ] } });
       const combined = await app.registry.call('export', { fileId: file, combinedPdf: [second.created[0], id, second.created[1]] }, 'Codex');
       const combinedResult = JSON.parse(combined.text.split('\n').slice(1).join('\n')) as { path: string; nodeIds: string[] };
       expect(combinedResult.nodeIds).toEqual([id, second.created[1], second.created[0]]);
-      const combinedInfo = spawnSync('pdfinfo', ['-'], { input: await readFile(combinedResult.path), encoding: 'utf8' });
+      const combinedInfo = spawnSync('pdfinfo', ['-f', '1', '-l', '3', '-'], { input: await readFile(combinedResult.path), encoding: 'utf8' });
       expect(combinedInfo.status).toBe(0);
       expect(combinedInfo.stdout).toMatch(/Pages:\s+3\b/);
+      const sizes = [...combinedInfo.stdout.matchAll(/Page\s+\d+ size:\s+([\d.]+) x ([\d.]+) pts/g)];
+      expect(sizes.map(([, w, h]) => [Math.round(Number(w)), Math.round(Number(h))])).toEqual([[225, 150], [135, 240], [540, 270]]);
       let staged = false;
       const textCommit = await entry.store.commit({ kind: 'human', id: 'local', name: 'You' }, crypto.randomUUID(), { name: 'insertNodes', args: { parent: id, nodes: [{ type: 'text', name: 'Title', text: 'Dinner', styles: [['font-family', 'Instrument Serif'], ['font-weight', '400'], ['font-size', '20px']] }] } }, undefined, async (_next, result) => {
         staged = true;

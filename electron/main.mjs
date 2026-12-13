@@ -30,7 +30,7 @@ let url = null;
 let boundPort = null;
 let win = null;
 let quitting = false;
-let checkForUpdates = null;
+let updates = null;
 let stderrTail = [];
 let workspaceMenu = null, canvasMenu = null, recent = [], stoppedMenu = false;
 let pendingMenuCommands = [];
@@ -57,7 +57,7 @@ else {
     startServer();
     show();
     refreshMenu();
-    checkForUpdates = setupUpdates({ app, autoUpdater, dialog, closeServer: done => closeServer(done, 'update') });
+    updates = setupUpdates({ app, autoUpdater, dialog, openChangelog: () => shell.openExternal('https://chort.design/changelog'), closeServer: done => closeServer(done, 'update') });
   }).catch(error => { dialog.showErrorBox('chort could not start', error.message); app.exit(1); });
 }
 
@@ -201,7 +201,8 @@ function ipcHandlers() {
   handle('chort:capture', async () => (await win.webContents.capturePage()).toDataURL());
   handle('chort:crash', () => ({ log: redact(stderrTail.join('\n')).slice(-20_000), system: system() }));
   handle('chort:report', report);
-  handle('chort:check-for-updates', () => { checkForUpdates?.(true); });
+  handle('chort:check-for-updates', () => { updates?.check(); });
+  handle('chort:whats-new', () => updates?.showNotes());
   handle('chort:server-info', () => ({ port: boundPort, defaultPort: DEFAULT_PORT, url }));
   ipcMain.on('chort:menu-state', (event, value) => {
     if (!trusted(event)) return;
@@ -214,6 +215,7 @@ function ipcHandlers() {
     }
     if (!state || !url || sender !== new URL(url).href) return;
     if (state.mode === 'workspace') {
+      updates?.workspaceReady();
       workspaceMenu = state;
       recent = state.recent;
       flushMenuCommands();
@@ -300,6 +302,6 @@ function refreshMenu() {
   if (snapshot === menuSnapshot) return;
   menuSnapshot = snapshot;
   Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate({
-    ...state, send: sendMenuCommand, webEdit: id => win?.webContents[id](), checkForUpdates: () => checkForUpdates?.(),
+    ...state, send: sendMenuCommand, webEdit: id => win?.webContents[id](), checkForUpdates: () => updates?.check(), showNotes: () => updates?.showNotes(),
   })));
 }

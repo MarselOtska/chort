@@ -278,6 +278,9 @@ it('emits Code edits for chort wait, finds workspace-wide Code comments, compact
   const since = new Date(Date.now() - 1000).toISOString();
   const thread = await call('comment', { file, boardId: 'welcome', source: 'boards/welcome.board.tsx:8:4', text: 'Tighter gap' }) as { id: string };
   expect((await app.api('wait', { since, timeoutMs: 50 })).body).toMatchObject({ timedOut: false, event: 'comment', file, threadId: thread.id });
+  const later = new Date(Date.now() - 7 * 3600_000).toISOString().replace('Z', '-08:00');
+  expect((await app.api('wait', { file, since: later, timeoutMs: 25 })).body).toEqual({ timedOut: true });
+  await expect(app.api('wait', { file, since: '2026-01-01', timeoutMs: 25 })).rejects.toThrow('ISO 8601');
   const waiting = app.api('wait', { file, anyEdit: true, timeoutMs: 3000 });
   await new Promise(r => setTimeout(r, 50));
   app.events.emit('codeEdit', { file, kind: 'style', at: '2026-12-09T00:00:00.000Z' });
