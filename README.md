@@ -9,6 +9,8 @@ chort ([chort.design](https://chort.design)) is an open-source, local-first macO
 
 The beta is free, with no account or call limits.
 
+[Watch a pinned comment turn the Studio card dark green](https://chort.design/guides/design-feedback-ai-agent-comments#watch-a-pinned-comment-become-an-edit). Undo the edit and the comment reopens.
+
 ## Download
 
 Grab the latest signed & notarized macOS beta installer from **[GitHub Releases](https://github.com/deeflect/chort/releases/latest)** or install via Homebrew:
